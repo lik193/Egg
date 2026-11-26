@@ -3,7 +3,6 @@ import AppKit
 import ApplicationServices
 import CoreMotion
 import Combine
-import UserNotifications
 import SwiftUI
 import AirPoiseCore
 
@@ -14,8 +13,8 @@ final class AppModel: ObservableObject {
     let motion = HeadMotionService()
     let pose = PoseEstimator()
     let gestures = GestureEngine()
-    let coach = PostureCoach()
     let runner = ActionRunner()
+    let voice = VoiceCapture()
 
     @Published var settings: AppSettings {
         didSet { persistSettings() }
@@ -24,51 +23,61 @@ final class AppModel: ObservableObject {
     @Published var available = false
     @Published var auth: CMAuthorizationStatus = .notDetermined
     @Published var live: HeadPose?
-    @Published var snapshot: PostureSnapshot
-    @Published var lastGesture: GestureEvent?
     @Published var lastActionNote: String = ""
-    @Published var calibrating = false
     @Published var paused = false
-    @Published var hudOpen = false
-    @Published var onboarding = false
     @Published var accessibilityTrusted = false
-    @Published var today: DailyStats
-    @Published var hz: Double = 0
-    @Published var ear: SensorEar = .unknown
-    @Published var samples: Int = 0
+    @Published var settingsPage: SettingsPage = .general
+    @Published private(set) var calibrationMessage = ""
+    @Published private(set) var checkingGesture = false
+    @Published private(set) var detectedGesture: GestureKind?
+    @Published private(set) var trainingID: UUID?
+    @Published private(set) var trainingMessage = ""
 
-    private var statsMap: [String: DailyStats]
-    private var calibBuffer: [HeadSample] = []
-    private var persistTimer: Timer?
     private var lastSampleHost: Date?
+    private var lastStreamID: UUID?
+    private let recentMotion = RingBuffer<HeadSample>(capacity: 24)
+    private var uprightCalibration: UprightCalibration?
+    private var calibrationTimeout: Task<Void, Never>?
     private var settingsWindow: NSWindow?
-    private var previewWindow: NSWindow?
     private let overlays = OverlayController()
+    private var exampleCapture = GestureExampleCapture()
+    private var customGestures: [CustomGesture] = []
+    private var trainingExamples: [GestureExample] = []
+    private var trainingTimeout: Task<Void, Never>?
+    private var pendingGestures: [GestureEvent] = []
+    private var lastCustomAt: TimeInterval = -.infinity
+
+    var motionStatus: String {
+        if paused { return "Motion paused" }
+        if auth == .denied || auth == .restricted { return "Motion permission needed" }
+        if live != nil { return "Head motion active" }
+        return connected ? "Waiting for motion data" : "Waiting for AirPods"
+    }
+
+    var isCalibrating: Bool { uprightCalibration != nil }
+    var canUseLiveMotion: Bool {
+        guard let lastSampleHost else { return false }
+        return live != nil && Date().timeIntervalSince(lastSampleHost) < 2.2 && !voice.isBusy
+    }
 
     private init() {
         let loaded = Store.loadSettings()
         settings = loaded
-        statsMap = Store.loadStats()
-        let key = DailyStats.todayKey()
-        let todayStats = statsMap[key] ?? DailyStats(day: key)
-        today = todayStats
-        snapshot = PostureSnapshot(
-            band: .uncalibrated, flexionDeg: 0, lateralDeg: 0, totalDeg: 0,
-            score: todayStats.score, dwell: 0, calibrated: false, hint: "Calibrate while sitting tall."
-        )
-        paused = loaded.globalPause
-        coach.load(stats: todayStats)
-        if let frame = loaded.gravityFrame {
-            pose.restore(frame: frame)
-        }
-
+        if let upright = loaded.uprightReference { pose.restore(frame: upright) }
         motion.onSample = { [weak self] sample in
             Task { @MainActor in self?.handle(sample) }
         }
         motion.onConnection = { [weak self] ok in
             Task { @MainActor in
                 self?.connected = ok
-                if !ok { self?.live = nil }
+                if !ok {
+                    self?.live = nil
+                    self?.recentMotion.clear()
+                    self?.resetRecognition()
+                    self?.cancelUprightCalibration()
+                    self?.stopGestureCheck()
+                    self?.cancelGestureTraining(message: "Motion disconnected. Reconnect your AirPods and try again.")
+                }
             }
         }
         motion.onAvailability = { [weak self] ok in
@@ -78,180 +87,144 @@ final class AppModel: ObservableObject {
             Task { @MainActor in self?.auth = status }
         }
         gestures.onGesture = { [weak self] event in
-            Task { @MainActor in self?.handleGesture(event) }
+            self?.receiveGesture(event)
         }
-        coach.onSnapshot = { [weak self] snap in
-            Task { @MainActor in self?.snapshot = snap }
-        }
-        coach.onEvent = { [weak self] event in
-            Task { @MainActor in self?.handleCoach(event) }
-        }
-
-        persistTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.flushStats() }
-        }
-
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         refreshPermissions()
-        onboarding = !loaded.onboardingComplete
         applySettings()
     }
 
     func start() {
         motion.start()
-        overlays.prepare()
         refreshPermissions()
         runner.onResult = { [weak self] note in
             Task { @MainActor in
                 if !note.isEmpty { self?.lastActionNote = note }
             }
         }
+        runner.onListen = { [weak self] in self?.startVoice() }
+        voice.onAction = { [weak self] action, completion in
+            guard let self else {
+                completion("AirPoise could not run the action.")
+                return
+            }
+            self.lastActionNote = "Voice → \(action.summary)"
+            self.runner.run(action, completion: completion)
+        }
+        voice.onDictation = { [weak self] text, target in
+            await self?.runner.pasteDictation(text, into: target) ?? "Dictation is ready to copy."
+        }
+        voice.onDismiss = { [weak self] in self?.overlays.hideVoice() }
     }
 
     func stop() {
+        voice.close()
+        cancelUprightCalibration()
+        stopGestureCheck()
         motion.stop()
-        flushStats(force: true)
         Store.saveSettings(settings)
     }
 
-    func applySettings() {
+    private func applySettings() {
+        let kinds = checkingGesture
+            ? Set(GestureKind.allCases)
+            : Set(settings.activeGestureBindings.map(\.gesture))
+        let custom = settings.activeCustomGestures
+        var config = settings.gesture
+        config.enabled = !kinds.isEmpty
+        if gestures.config != config || paused != settings.globalPause
+            || pose.config.invertPitch != settings.invertPitch || pose.config.invertYaw != settings.invertYaw
+            || pose.config.invertRoll != settings.invertRoll || pose.config.invertFlexion != settings.invertFlexion
+            || gestures.activeKinds != kinds || customGestures != custom {
+            resetRecognition()
+        }
         pose.config.invertPitch = settings.invertPitch
         pose.config.invertYaw = settings.invertYaw
         pose.config.invertRoll = settings.invertRoll
         pose.config.invertFlexion = settings.invertFlexion
         pose.config.invertLateral = settings.invertLateral
         pose.config.yawDriftCorrection = settings.yawDriftCorrection
-        gestures.config = settings.gesture
-        coach.config = settings.posture
-        coach.config.invertFlexion = settings.invertFlexion
+        gestures.config = config
+        gestures.activeKinds = kinds
+        customGestures = custom
         paused = settings.globalPause
     }
 
-    func rerunOnboarding() {
-        settings.onboardingComplete = false
-        onboarding = true
-        save()
-        NotificationCenter.default.post(name: .airPoiseShowOnboarding, object: nil)
-    }
-
-    func save() {
-        applySettings()
-        Store.saveSettings(settings)
-    }
-
     func refreshPermissions() {
-        accessibilityTrusted = AXIsProcessTrusted()
-        auth = motion.authorizationStatus
-        available = motion.isAvailable
+        let trusted = CGPreflightPostEventAccess()
+        if accessibilityTrusted != trusted { accessibilityTrusted = trusted }
+        let status = motion.authorizationStatus
+        if auth != status { auth = status }
+        let motionAvailable = motion.isAvailable
+        if available != motionAvailable { available = motionAvailable }
     }
 
-    func requestAccessibility() {
-        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        accessibilityTrusted = AXIsProcessTrustedWithOptions(opts)
+    func openAccessibilitySettings() {
+        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+        NSWorkspace.shared.open(url)
     }
 
     func handle(_ sample: HeadSample) {
-        samples += 1
-        ear = sample.ear
-        if calibrating {
-            calibBuffer.append(sample)
-        }
-        // Stream restarts (idle, wake, resubscribe) reset Apple's relative
-        // quaternion origin. Keep gravity posture; re-zero attitude.
-        if pose.reference == nil {
+        // A disconnected or restarted stream can have a new attitude origin.
+        if let last = lastSampleHost, live == nil || sample.streamID != lastStreamID
+            || sample.hostTime.timeIntervalSince(last) > 2.2 {
             pose.recaptureAttitude(from: sample)
-        } else if let last = lastSampleHost, sample.hostTime.timeIntervalSince(last) > 2.2 {
-            pose.recaptureAttitude(from: sample)
-            gestures.reset()
+            recentMotion.clear()
+            resetRecognition()
+            cancelUprightCalibration()
         }
         lastSampleHost = sample.hostTime
+        lastStreamID = sample.streamID
+        let previousEarSwitches = pose.earSwitchCount
         let p = pose.process(sample)
+        if pose.earSwitchCount != previousEarSwitches {
+            recentMotion.clear()
+            resetRecognition()
+            cancelUprightCalibration()
+            cancelGestureTraining(message: "The motion sensor switched ears. Record again to use one ear consistently.")
+        }
+        recentMotion.push(sample)
         live = p
-        hz = p.hz
 
-        if !paused {
-            coach.process(p)
-            if settings.gesture.enabled {
-                gestures.process(p)
-            }
+        if isCalibrating {
+            captureUprightSample(sample)
+        } else if checkingGesture {
+            if !voice.isBusy { gestures.process(p) }
+        } else if trainingID != nil {
+            captureTrainingSample(sample)
+        } else if !voice.isBusy, !recognizeCustomGesture(sample) {
+            gestures.process(p)
         }
-        today = coach.stats
-        overlays.sync(pose: p, snapshot: snapshot)
-    }
-
-    func beginCalibration() {
-        if !available, live == nil {
-            lastActionNote = "Wear AirPods Pro / 3 / 4 / Max first."
-            return
-        }
-        calibrating = true
-        calibBuffer.removeAll()
-        overlays.showCalibration()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
-            self?.finishCalibration()
-        }
-    }
-
-    func finishCalibration() {
-        defer {
-            calibrating = false
-            overlays.hideCalibration()
-        }
-        let sample: HeadSample?
-        if !calibBuffer.isEmpty {
-            sample = average(calibBuffer.suffix(18))
-        } else {
-            sample = nil
-        }
-        guard let sample else {
-            lastActionNote = "No motion data — wear compatible AirPods."
-            return
-        }
-        pose.calibrate(from: sample)
-        gestures.reset()
-        coach.noteCalibration()
-        settings.gravityFrame = pose.frame
-        save()
-        lastActionNote = "Calibrated upright posture."
-        NSSound(named: "Tink")?.play()
-    }
-
-    func clearCalibration() {
-        pose.clearCalibration()
-        gestures.reset()
-        settings.gravityFrame = nil
-        lastActionNote = "Calibration cleared."
-        save()
     }
 
     func togglePause() {
         settings.globalPause.toggle()
-        paused = settings.globalPause
-        save()
     }
 
-    func testNudge() {
-        overlays.showNudge(title: "Sit up a little", detail: "This is how a posture nudge looks.", tint: .posture)
-        notify(title: "AirPoise", body: "Test nudge — your real ones will look like this.")
-        if settings.posture.soundEnabled { NSSound(named: "Submarine")?.play() }
+    func toggleGestures() {
+        settings.gesture.enabled.toggle()
     }
 
-    func binding(for kind: GestureKind) -> GestureBinding? {
-        settings.bindings.first(where: { $0.gesture == kind })
+    func startVoice() {
+        startVoiceSession(.commands(settings.activeVoiceBindings))
     }
 
-    func updateBinding(_ binding: GestureBinding) {
-        if let i = settings.bindings.firstIndex(where: { $0.id == binding.id }) {
-            settings.bindings[i] = binding
-        } else if let i = settings.bindings.firstIndex(where: { $0.gesture == binding.gesture }) {
-            settings.bindings[i] = binding
-        } else {
-            settings.bindings.append(binding)
-        }
-        save()
+    func startDictation(target: ActionRunner.DictationTarget?) {
+        startVoiceSession(.dictation(settings.dictation), target: target)
     }
 
-    func openSettings() {
+    private func startVoiceSession(_ mode: VoiceCapture.Mode, target: ActionRunner.DictationTarget? = nil) {
+        guard !voice.isBusy else { return }
+        runner.stopSpeaking()
+        cancelUprightCalibration()
+        stopGestureCheck()
+        cancelGestureTraining()
+        resetRecognition()
+        voice.start(mode: mode, target: target)
+        overlays.showVoice(voice)
+    }
+
+    func openSettings(page: SettingsPage? = nil) {
+        if let page { settingsPage = page }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         if settingsWindow == nil {
@@ -269,142 +242,214 @@ final class AppModel: ObservableObject {
                 forName: NSWindow.willCloseNotification,
                 object: win,
                 queue: .main
-            ) { _ in
-                NSApp.setActivationPolicy(.accessory)
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.cancelUprightCalibration()
+                    self?.stopGestureCheck()
+                    self?.cancelGestureTraining()
+                    NSApp.setActivationPolicy(.accessory)
+                }
             }
         }
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
-    func openPreview3D() {
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
-        if previewWindow == nil {
-            let host = NSHostingController(rootView: Preview3DView().environmentObject(self))
-            let win = NSWindow(contentViewController: host)
-            win.title = "AirPoise 3D Preview"
-            win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            win.setContentSize(NSSize(width: 520, height: 520))
-            win.center()
-            win.isReleasedWhenClosed = false
-            win.identifier = NSUserInterfaceItemIdentifier("airpoise.preview3d")
-            previewWindow = win
-            NotificationCenter.default.addObserver(
-                forName: NSWindow.willCloseNotification,
-                object: win,
-                queue: .main
-            ) { _ in
-                NSApp.setActivationPolicy(.accessory)
-            }
+    func startUprightCalibration() {
+        guard canUseLiveMotion, !isCalibrating else { return }
+        guard let calibration = UprightCalibration(recent: recentMotion.values, previous: settings.uprightReference),
+              Date().timeIntervalSince(calibration.center.hostTime) < 0.75 else {
+            calibrationMessage = "Waiting for fresh AirPods motion. Face forward and try again."
+            return
         }
-        previewWindow?.makeKeyAndOrderFront(nil)
+        stopGestureCheck()
+        cancelGestureTraining()
+        resetRecognition()
+        uprightCalibration = calibration
+        pose.calibrate(from: calibration.center, frame: calibration.upright)
+        settings.uprightReference = calibration.upright
+        live = pose.process(calibration.center)
+        calibrationMessage = "Upright saved. Slightly raise your chin with your ears level to align Look and Tilt, or click Done."
+        calibrationTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard !Task.isCancelled else { return }
+            self?.cancelUprightCalibration()
+        }
+    }
+
+    func cancelUprightCalibration() {
+        guard let calibration = uprightCalibration else { return }
+        uprightCalibration = nil
+        calibrationTimeout?.cancel()
+        calibrationTimeout = nil
+        calibrationMessage = calibration.directionSaved ? "Upright and direction saved." : "Upright position saved."
+        resetRecognition()
+    }
+
+    func startGestureCheck() {
+        guard canUseLiveMotion, !isCalibrating else { return }
+        cancelGestureTraining()
+        resetRecognition()
+        detectedGesture = nil
+        checkingGesture = true
+        applySettings()
+    }
+
+    func stopGestureCheck() {
+        guard checkingGesture else { return }
+        checkingGesture = false
+        detectedGesture = nil
+        applySettings()
+    }
+
+    func trainGesture(_ id: UUID) {
+        guard canUseLiveMotion, !isCalibrating else {
+            trainingMessage = "Connect motion-capable AirPods and finish any voice session before recording."
+            return
+        }
+        stopGestureCheck()
+        cancelGestureTraining()
+        resetRecognition()
+        trainingID = id
+        trainingMessage = "Example 1 of 3. Hold still, make the movement once, then hold still again."
+        trainingTimeout = Task {
+            try? await Task.sleep(for: .seconds(45))
+            guard !Task.isCancelled, trainingID == id else { return }
+            cancelGestureTraining(message: "Recording timed out. Try a movement that turns or tilts the headphones.")
+        }
+    }
+
+    func cancelGestureTraining(message: String = "") {
+        guard trainingID != nil else { return }
+        trainingTimeout?.cancel()
+        trainingID = nil
+        trainingExamples.removeAll()
+        trainingMessage = message
+        resetRecognition()
+    }
+
+    func clearGestureTrainingStatus() {
+        cancelGestureTraining()
+        trainingMessage = ""
     }
 
     // MARK: - private
 
+    private func captureUprightSample(_ sample: HeadSample) {
+        guard let update = uprightCalibration?.process(sample) else { return }
+        switch update {
+        case .directionSaved(let frame):
+            guard let center = uprightCalibration?.center else { return }
+            pose.calibrate(from: center, frame: frame)
+            settings.uprightReference = frame
+            live = pose.process(sample)
+            calibrationMessage = "Look and Tilt aligned. Face forward to resume."
+        case .returnedToCenter:
+            cancelUprightCalibration()
+        }
+    }
+
+    private func resetRecognition() {
+        gestures.reset()
+        exampleCapture = GestureExampleCapture()
+        pendingGestures.removeAll()
+        lastCustomAt = -.infinity
+    }
+
+    private func captureTrainingSample(_ sample: HeadSample) {
+        let wasCapturing = exampleCapture.isCapturing
+        if let example = exampleCapture.process(sample) {
+            acceptExample(example)
+        } else if wasCapturing != exampleCapture.isCapturing {
+            let number = trainingExamples.count + 1
+            trainingMessage = exampleCapture.isCapturing
+                ? "Recording example \(number) of 3. Hold still after the movement."
+                : "Example \(number) was too small or interrupted. Hold still and try again."
+        }
+    }
+
+    private func acceptExample(_ example: GestureExample) {
+        guard let id = trainingID,
+              let index = settings.customGestures.firstIndex(where: { $0.id == id }) else {
+            cancelGestureTraining()
+            return
+        }
+        let number = trainingExamples.count + 1
+        guard trainingExamples.allSatisfy({ $0.resembles(example) }) else {
+            trainingMessage = "Example \(number) was different. Repeat the same direction and speed."
+            return
+        }
+        trainingExamples.append(example)
+        if trainingExamples.count == 3 {
+            settings.customGestures[index].examples = trainingExamples
+            cancelGestureTraining(message: "Gesture recorded.")
+        } else {
+            trainingMessage = "Example \(number) saved. Repeat the same movement for example \(number + 1)."
+        }
+    }
+
+    /// Defer built-in actions while a custom movement could still match.
+    private func recognizeCustomGesture(_ sample: HeadSample) -> Bool {
+        guard !customGestures.isEmpty else { return false }
+        if let example = exampleCapture.process(sample) {
+            let matches = customGestures.compactMap { gesture in
+                gesture.matchScore(for: example).map { (gesture, $0) }
+            }.sorted { $0.1 < $1.1 }
+            if let best = matches.first, matches.count == 1 || matches[1].1 - best.1 >= 0.12 {
+                pendingGestures.removeAll()
+                gestures.reset()
+                if sample.time - lastCustomAt >= settings.gesture.cooldown {
+                    lastCustomAt = sample.time
+                    performGesture(best.0.title, action: best.0.action)
+                }
+                return true
+            }
+        }
+        if !exampleCapture.isCapturing, !pendingGestures.isEmpty {
+            let events = pendingGestures
+            pendingGestures.removeAll()
+            for event in events { handleGesture(event) }
+        }
+        return false
+    }
+
+    private func receiveGesture(_ event: GestureEvent) {
+        if checkingGesture {
+            if !event.repeated { detectedGesture = event.kind }
+            return
+        }
+        if exampleCapture.isCapturing {
+            pendingGestures.append(event)
+        } else {
+            handleGesture(event)
+        }
+    }
+
     private func handleGesture(_ event: GestureEvent) {
-        // Repeat events keep stats/UI quiet and only fire for stepping actions.
+        guard !voice.isBusy,
+              let bind = settings.activeGestureBindings.first(where: { $0.gesture == event.kind }) else { return }
+
         if event.repeated {
-            guard !paused,
-                  let bind = settings.bindings.first(where: { $0.gesture == event.kind && $0.enabled }),
-                  bind.action.enabled,
-                  bind.action.kind != .none else { return }
             switch bind.action.kind {
-            case .volume, .brightness:
+            case .volume where bind.action.volume != .muteToggle, .brightness:
                 runner.run(bind.action)
             default:
                 break
             }
             return
         }
-        lastGesture = event
-        coach.noteGesture()
-        today = coach.stats
-        guard !paused else { return }
-        guard let bind = settings.bindings.first(where: { $0.gesture == event.kind && $0.enabled }) else { return }
-        guard bind.action.kind != .none, bind.action.enabled else { return }
-        overlays.flashGesture(event.kind.title)
-        lastActionNote = "\(event.kind.title) → \(bind.action.summary)"
-        runner.run(bind.action)
+        performGesture(event.kind.title, action: bind.action)
     }
 
-    private func handleCoach(_ event: CoachEvent) {
-        switch event {
-        case .nudge(let band, let hint):
-            today = coach.stats
-            let title: String
-            switch band {
-            case .slouch: title = "You're slouching"
-            case .leaning: title = "Chin creeping forward"
-            case .tilted: title = "Head is tilting"
-            default: title = "Check your posture"
-            }
-            if settings.posture.overlayEnabled { overlays.showNudge(title: title, detail: hint, tint: .posture) }
-            if settings.posture.notificationsEnabled { notify(title: title, body: hint) }
-            if settings.posture.soundEnabled { NSSound(named: "Purr")?.play() }
-            if settings.posture.speakEnabled {
-                runner.speak(hint)
-            }
-        case .recovered:
-            overlays.hideNudge()
-        case .takeBreak:
-            let body = "You've been still a while. Stand, roll the shoulders, look far away."
-            if settings.posture.overlayEnabled { overlays.showNudge(title: "Time to move", detail: body, tint: .breakTime) }
-            if settings.posture.notificationsEnabled { notify(title: "Time to move", body: body) }
-            if settings.posture.soundEnabled { NSSound(named: "Glass")?.play() }
-        case .calibrated:
-            break
-        }
-    }
-
-    private func notify(title: String, body: String) {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = settings.posture.soundEnabled ? .default : nil
-        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(req)
+    private func performGesture(_ title: String, action: BoundAction) {
+        if action.kind != .listen { overlays.flashGesture(title) }
+        lastActionNote = "\(title) → \(action.summary)"
+        runner.run(action)
     }
 
     private func persistSettings() {
         Store.saveSettings(settings)
         applySettings()
     }
-
-    private func flushStats(force: Bool = false) {
-        today = coach.stats
-        statsMap[today.day] = today
-        Store.saveStats(statsMap)
-    }
-
-    private func average(_ samples: ArraySlice<HeadSample>) -> HeadSample? {
-        guard let first = samples.first else { return nil }
-        var g = Vec3.zero
-        var a = Vec3.zero
-        var r = Vec3.zero
-        var q = first.attitude
-        for s in samples {
-            g = g + s.gravity
-            a = a + s.userAcceleration
-            r = r + s.rotationRate
-            q = s.attitude
-        }
-        let n = Double(samples.count)
-        return HeadSample(
-            time: samples.last!.time,
-            hostTime: Date(),
-            attitude: q,
-            gravity: Vec3(g.x / n, g.y / n, g.z / n),
-            userAcceleration: Vec3(a.x / n, a.y / n, a.z / n),
-            rotationRate: Vec3(r.x / n, r.y / n, r.z / n),
-            heading: first.heading,
-            ear: samples.last!.ear
-        )
-    }
-}
-
-extension Notification.Name {
-    static let airPoiseShowOnboarding = Notification.Name("AirPoiseShowOnboarding")
 }
 
 extension CMAuthorizationStatus {

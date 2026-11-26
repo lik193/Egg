@@ -5,7 +5,7 @@
 <h1 align="center">AirPoise</h1>
 
 <p align="center">
-  A tiny Mac menu-bar app. Wear AirPods, sit better, and run shortcuts with your head.
+  A tiny Mac menu-bar app. Control your Mac with AirPods gestures and voice.
 </p>
 
 <p align="center">
@@ -16,10 +16,7 @@
 
 **[Download AirPoise 1.0.0](https://github.com/jaskirat1616/AirPoise/releases/latest)** — open the DMG and drag the app onto Applications.
 
-AirPoise reads the motion sensors already inside AirPods (the same ones Spatial Audio uses). It does two jobs:
-
-1. **Posture** — reminds you when your chin drifts forward or your head tilts.
-2. **Head shortcuts** — nod, shake, glance, or tilt to play/pause, switch desktops, run a Mac shortcut, open a link, and more.
+AirPoise uses AirPods motion sensors to run shortcuts when you nod, shake, glance, or tilt. Use voice to run saved actions or dictate into another app.
 
 No camera. No account. No internet. It lives in the menu bar, not the Dock.
 
@@ -32,8 +29,8 @@ This is the **Mac app**. It is not the sitting cushion sold at airpoise.com.
 1. Install from the [DMG](https://github.com/jaskirat1616/AirPoise/releases/latest) (or build from source below).
 2. Put on **AirPods Pro / 3 / 4 / Max** or **Beats Fit Pro**, and set them as the Mac’s sound output.
 3. Allow **Motion & Fitness** when asked.
-4. Sit the way you want to sit, look at the screen, and **Calibrate upright**.
-5. Click the menu-bar icon for the live readout. Right-click for Pause / Calibrate / **Settings** / Quit.
+4. In **Settings → Gestures**, face forward and click **Calibrate upright** to save your current position. While calibration is open, you can raise your chin slightly with your ears level to help AirPoise distinguish looking up from ear tilt.
+5. Right-click the menu-bar icon for **Settings**, or use **Voice commands** or **Dictate** in the AirPoise popover.
 
 If macOS blocks the app: right-click AirPoise → **Open**.
 
@@ -45,16 +42,17 @@ Everything is in **Settings** (right-click the menu-bar icon → Settings).
 
 ### Actions — pick what each head move does
 
-Open **Settings → Actions**. Tap a gesture, then choose what it should do.
+Open **Settings → Actions**, choose a gesture, then choose what it should do. Click **Detect a gesture** to select it by moving your head. Actions stay paused while you try movements.
 
 | You can bind a gesture to… | Examples |
 |---|---|
-| Keyboard shortcut | Record ⌘⇥, media keys, anything you type |
+| Keyboard shortcut | Record a key or key combination. Press Escape to cancel recording. |
 | Apple Shortcuts app | Run a Shortcut by name |
 | Open a link or an app | URL, or pick an `.app` |
 | Media / volume / brightness | Play-pause, next, mute, brighter |
 | Mac system stuff | Mission Control, Spaces, screenshot, lock, Spotlight, sleep |
 | Notification, speak, or paste text | A ping, a spoken line, clipboard paste |
+| Start voice | Listen for a saved command |
 | Shell or AppleScript | Only if you write that command yourself |
 | Nothing | Leave it unassigned |
 
@@ -62,15 +60,19 @@ Open **Settings → Actions**. Tap a gesture, then choose what it should do.
 
 | Head move | What it does |
 |---|---|
-| Double nod | Play / Pause |
+| Nod | Play / Pause |
 | Look left / look right | Switch Space (desktop) |
 | Hold left tilt | Mission Control |
-| Double shake | A small ping notification |
+| Shake | Start voice |
 | Everything else | Off until you assign it |
 
-Turn a gesture off by setting its action to **Do nothing**, or disable **Head-gesture shortcuts** under **Settings → Gestures**.
+Turn a gesture off by setting its action to **Do nothing**, or turn off **Gestures** from the menu bar.
 
-Custom keyboard shortcuts need **Accessibility** (Settings → General → Grant). Play/pause and volume usually do not.
+Keyboard shortcuts and Space switching need **Accessibility** (Settings → General → Open System Settings). Space switching also needs the corresponding shortcuts enabled under **System Settings → Keyboard → Keyboard Shortcuts → Mission Control** and a desktop in that direction.
+
+Click **Record** to capture a shortcut. If macOS intercepts it first, use **Set keys…** to pick the base key and modifiers directly.
+
+For play/pause and track changes, **Media** can target Apple Music, Spotify, or system media keys. macOS may ask for **Automation** permission to control the player. Mute and unmute use the current audio output's mute control.
 
 ### Gestures — how sensitive the moves feel
 
@@ -80,25 +82,31 @@ Custom keyboard shortcuts need **Accessibility** (Settings → General → Grant
 - **Sensitivity** — easier or harder to trigger
 - **Cooldown** — wait between triggers so you don’t double-fire
 - **Hold duration** — how long to hold a tilt
-- A list of all 16 moves with a short how-to for each: nod, double nod, shake, look left/right/up/down, tilt, hold-tilt, lean, roll
+- A list of moves with a short how-to for each
 
-A shortcut fires when you move and **come back**. Sitting still in a slouch is not a nod.
+For a **nod**, dip your chin and quickly return to center. For **look up** or **look down**, briefly hold the direction. For a **shake**, turn across center once. A left or right glance returns directly to center.
 
-### Posture — how strict the coach is
+### Custom gestures
 
-**Settings → Posture**
+Open **Settings → Custom Gestures**, add a gesture, and record three matching examples. Hold still before and after each example. Use a short movement that tilts or turns the earbuds, then pick an action. A facial expression alone may produce too little earbud motion. When an example matches a custom gesture, its action takes precedence over built-in gestures for that movement.
 
-- Turn the coach on or off
-- How many degrees of forward lean count as good vs “nudge me”
-- How long you must stay there before a reminder
-- Overlay card, notification, sound, or spoken cue
-- Ignore you while walking
+### Voice
 
-Calibrate again any time from the menu bar if your chair or desk changes.
+Open **Settings → Voice Commands** to bind a phrase to an action. Click **Voice commands** in the menu bar or use a gesture assigned to **Start voice**. Say the saved phrase on its own, then pause for about a second to submit it. The menu bar's Voice commands button works with Gestures off and while motion is paused. Speech and microphone permissions are requested the first time you start listening.
+
+Use **Speak** as an action to read a line aloud with macOS text to speech.
+
+### Dictation
+
+Place the cursor in a text field and choose **Dictate** from the AirPoise menu. Say “end dictation,” pause for 2.5 seconds, or click **Insert now** to insert what you said. Set your own stop phrase and pause length under **Settings → Dictation**. Leave the phrase blank or set the pause to **Off** to disable that trigger.
+
+Allow Accessibility so AirPoise can paste into the field you started from. If focus changes or paste is unavailable, use **Copy text** on the dictation card.
+
+Dictation submits after about a minute if you keep speaking. You can start another dictation in the same field.
 
 ### General
 
-Launch at login, menu-bar style, Motion & Accessibility status, and invert an axis if a direction feels backwards on your buds.
+Launch at login, check Motion and Accessibility status, or invert an axis if a direction feels backwards on your buds.
 
 ---
 
@@ -112,7 +120,6 @@ Launch at login, menu-bar style, Motion & Accessibility status, and invert an ax
 
 ## Honest limits
 
-- It sees **head pose**, not your whole spine. A level head on a rounded back still reads “good”.
 - About 25 samples a second. Fine for sitting and discrete gestures, not a VR headset.
 - Intel Macs on Sonoma may run. Apple Silicon is what we test.
 
@@ -120,7 +127,7 @@ Launch at login, menu-bar style, Motion & Accessibility status, and invert an ax
 
 ## Privacy
 
-Nothing is uploaded. No analytics. Settings stay in `~/Library/Application Support/AirPoise/`. See [SECURITY.md](SECURITY.md).
+Voice uses on-device recognition for the current system language when available. AirPoise does not save recordings or transcripts. Settings stay in `~/Library/Application Support/AirPoise/`. See [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -148,12 +155,12 @@ swift test --package-path .    # tests
 
 Apple already fuses the AirPods accelerometer + gyro for Spatial Audio. AirPoise does not invent a second compass. It reads `CMDeviceMotion` (~25 Hz).
 
-Headphone frame: **x = right ear, y = nose, z = crown**. Relative pose is `ref⁻¹ · q`. Gyro: turn = ωz, nod = ωx, ear tilt = ωy. Invert any axis in Settings → General if firmware feels backwards.
+The default headphone frame uses **x = right ear, y = nose, z = crown**. Upright calibration learns a gravity and forward reference from the wearer's upright and chin-up samples. Yaw is measured relative to the current motion stream and re-centers on reconnect. Invert an axis in Settings → General if it reads backwards.
 
 | Field | Used for |
 |---|---|
-| `attitude` | Gestures (yaw / pitch / roll vs calibrate) |
-| `gravity` | Posture (chin-forward and side tilt). Survives taking the buds out |
+| `attitude` | Relative yaw for turns |
+| `gravity` | Pitch, roll, and lean relative to upright |
 | `rotationRate` | Flick energy, hold-still, walk rejection |
 | `userAcceleration` | Ignore tracking while you walk |
 | `sensorLocation` | Which bud is the motion source |
@@ -162,7 +169,7 @@ Smoothing is a 1€ filter. A watchdog re-subscribes after idle/wake. Ear detect
 
 | Path | What |
 |---|---|
-| `Sources/AirPoiseCore` | Math, pose, gestures, posture, settings. No AppKit |
+| `Sources/AirPoiseCore` | Math, pose, gestures, settings. No AppKit |
 | `Sources/AirPoise` | Menu bar, first-launch window, overlays, Settings |
 | `Tests/AirPoiseTests` | Unit tests |
 | `scripts/build-app.sh` | Build the `.app` |
@@ -180,5 +187,3 @@ Turn off Login Items if you enabled launch-at-login.
 ## License
 
 [MIT](LICENSE) © 2026 Jaskirat Singh
-
-Onboarding fonts: [Bangers](https://github.com/googlefonts/bangers) and [Archivo Black](https://github.com/Omnibus-Type/ArchivoBlack) (SIL OFL), in `Resources/Fonts/`.

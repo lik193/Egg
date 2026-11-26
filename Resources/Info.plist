@@ -31,9 +31,13 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMotionUsageDescription</key>
-	<string>AirPoise reads your AirPods' motion sensors to track head pose, coach posture, and run the head-gesture shortcuts you configure. All processing stays on this Mac.</string>
+	<string>AirPoise reads your AirPods' motion sensors to run the head-gesture shortcuts you configure. Motion processing stays on this Mac.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AirPoise uses the microphone when you start dictation or a voice command.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>AirPoise transcribes your speech on this Mac for dictation and voice commands.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>AirPoise runs AppleScript only when you bind a head gesture to a script you wrote.</string>
+	<string>AirPoise uses Apple Events to run the actions you configure.</string>
 	<key>NSUserNotificationAlertStyle</key>
 	<string>banner</string>
 </dict>

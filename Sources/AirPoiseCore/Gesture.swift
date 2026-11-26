@@ -18,6 +18,13 @@ public enum GestureKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case rollLeft
     case rollRight
 
+    // Keep the legacy raw values decodable so stored bindings can be migrated.
+    public static let allCases: [Self] = [
+        .nod, .shake, .lookLeft, .lookRight, .lookUp, .lookDown,
+        .tiltLeft, .tiltRight, .tiltLeftHold, .tiltRightHold,
+        .leanForward, .leanBack, .rollLeft, .rollRight
+    ]
+
     public var id: String { rawValue }
 
     public var title: String {
@@ -45,12 +52,12 @@ public enum GestureKind: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .nod: return "Dip your chin once, then return."
         case .doubleNod: return "Two quick nods."
-        case .shake: return "Shake your head no."
+        case .shake: return "Sweep quickly from one side of center to the other."
         case .doubleShake: return "Two quick shakes."
         case .lookLeft: return "Glance left and return."
         case .lookRight: return "Glance right and return."
-        case .lookUp: return "Glance up and return."
-        case .lookDown: return "Glance down and return."
+        case .lookUp: return "Look up and briefly hold before returning."
+        case .lookDown: return "Look down and briefly hold before returning."
         case .tiltLeft: return "Ear toward left shoulder, then return."
         case .tiltRight: return "Ear toward right shoulder, then return."
         case .tiltLeftHold: return "Hold left ear tilt ~0.5s."
@@ -124,52 +131,57 @@ public struct GestureConfig: Codable, Equatable, Sendable {
 public final class GestureEngine: @unchecked Sendable {
     public var config = GestureConfig()
     public var onGesture: ((GestureEvent) -> Void)?
+    /// Restrict recognition to assigned gestures. Nil recognizes every supported gesture.
+    public var activeKinds: Set<GestureKind>? {
+        didSet { if activeKinds != oldValue { reset() } }
+    }
 
-    private struct Flick {
+    private struct Excursion {
         var dir = 0
         var extremum = 0.0
         var started = 0.0
-        var lastCross = 0.0
     }
 
     private var restYaw = 0.0
     private var restPitch = 0.0
     private var restRoll = 0.0
     private var restFlex = 0.0
-    private var restLat = 0.0
     private var restSeeded = false
 
-    private var yawF = Flick()
-    private var pitchF = Flick()
-    private var rollF = Flick()
-    private var flexF = Flick()
+    private var yawF = Excursion()
+    private var yawReturnedAt: TimeInterval?
+    private var yawNeedsCenter = false
+    private var yawSettledAt: TimeInterval?
+    private var pitchF = Excursion()
+    private var pitchHeldAt: TimeInterval?
+    private var pitchNeedsCenter = false
+    private var pitchFlexPeak = 0.0
+    private var rollF = Excursion()
+    private var rollNeedsCenter = false
+    private var rollSettledAt: TimeInterval?
 
     private var holdRollDir = 0
     private var holdRollSince: TimeInterval?
     private var holdRollFired = false
     private var holdRepeatAt: TimeInterval = 0
 
-    private var nodTimes: [TimeInterval] = []
-    private var shakeTimes: [TimeInterval] = []
     private var lastFire: [GestureKind: TimeInterval] = [:]
     private var lastAny: TimeInterval = -1e9
     private var lastT: TimeInterval?
-    private var yawSignChanges: [(TimeInterval, Int)] = []
-    private var nodDown = false
-    private var nodExt = 0.0
-    private var nodT0: TimeInterval = 0
+    private var lastEar: SensorEar?
 
     public init() {}
 
     public func reset() {
         restSeeded = false
-        yawF = Flick(); pitchF = Flick(); rollF = Flick(); flexF = Flick()
+        yawF = Excursion(); pitchF = Excursion(); rollF = Excursion()
+        yawReturnedAt = nil; yawNeedsCenter = false; yawSettledAt = nil
+        pitchHeldAt = nil; pitchNeedsCenter = false; pitchFlexPeak = 0
+        rollNeedsCenter = false; rollSettledAt = nil
         holdRollDir = 0; holdRollSince = nil; holdRollFired = false
-        nodTimes.removeAll(); shakeTimes.removeAll()
         lastFire.removeAll(); lastAny = -1e9
         lastT = nil
-        yawSignChanges.removeAll()
-        nodDown = false; nodExt = 0; nodT0 = 0
+        lastEar = nil
     }
 
     public func process(_ pose: HeadPose) {
@@ -178,23 +190,28 @@ public final class GestureEngine: @unchecked Sendable {
         if pose.accelMag > config.rejectWalkAccel, pose.gyroMag > 3.2 { return }
 
         let t = pose.time
+        if let lastT, t <= lastT || t - lastT > 0.45 { reset() }
+        if let lastEar, lastEar != pose.ear, pose.ear != .unknown, lastEar != .unknown { reset() }
         let dt = max(1e-3, t - (lastT ?? (t - 0.04)))
         lastT = t
+        lastEar = pose.ear
 
-        // Rest pose: very slow when the head is quiet, slightly faster when it isn't,
-        // so a new sitting position is adopted without counting as a gesture.
+        // Adapt to a new sitting position when the head is quiet.
         let quiet = pose.gyroMag < 0.55
         let restAlpha = 1 - exp(-dt * (quiet ? config.restCutoff : config.restCutoff * 0.35))
         if !restSeeded {
             restYaw = pose.yaw; restPitch = pose.pitch; restRoll = pose.roll
-            restFlex = pose.flexion; restLat = pose.lateral
+            restFlex = pose.flexion
             restSeeded = true
         } else {
             restYaw += Angle.delta(restYaw, pose.yaw) * restAlpha
             restPitch += Angle.delta(restPitch, pose.pitch) * restAlpha
-            restRoll += Angle.delta(restRoll, pose.roll) * restAlpha
+            // Keep the pre-tilt center fixed while the head is tilted. Letting
+            // a hold move center makes returning upright look like an opposite tilt.
+            if rollF.dir == 0, holdRollDir == 0, !rollNeedsCenter {
+                restRoll += Angle.delta(restRoll, pose.roll) * restAlpha
+            }
             restFlex += Angle.delta(restFlex, pose.flexion) * restAlpha
-            restLat += Angle.delta(restLat, pose.lateral) * restAlpha
         }
 
         let dYaw = Angle.delta(restYaw, pose.yaw)
@@ -203,135 +220,195 @@ public final class GestureEngine: @unchecked Sendable {
         let dFlex = Angle.delta(restFlex, pose.flexion)
 
         let s = Angle.clamp(config.sensitivity, 0, 1)
-        let flickAmp = lerp(Angle.rad(24), Angle.rad(10), s)
-        let nodAmp = lerp(Angle.rad(18), Angle.rad(8), s)
-        let tiltAmp = lerp(Angle.rad(22), Angle.rad(11), s)
-        let returnBand = lerp(Angle.rad(9), Angle.rad(5), s)
-        let maxFlick = 0.85
-        let minRate = lerp(1.35, 0.70, s)
+        let lookAmp = lerp(Angle.rad(20), Angle.rad(8), s)
+        let nodAmp = lerp(Angle.rad(13), Angle.rad(5), s)
+        let tiltAmp = lerp(Angle.rad(20), Angle.rad(9), s)
+        let returnBand = lerp(Angle.rad(6.5), Angle.rad(3.5), s)
+        let minRate = lerp(0.55, 0.26, s)
 
-        detectNod(t: t, pose: pose, dPitch: dPitch, dYaw: dYaw, amp: nodAmp, ret: returnBand)
-        detectShake(t: t, pose: pose, dYaw: dYaw, dPitch: dPitch, amp: nodAmp)
-        detectHold(t: t, pose: pose, dRoll: dRoll, amp: tiltAmp)
-
-        detectFlick(
-            t: t, pose: pose, value: dPitch, rate: pose.pitchRate,
-            flick: &pitchF, amp: flickAmp, ret: returnBand, maxDur: maxFlick, minRate: minRate,
-            pos: .lookUp, neg: .lookDown,
-            isolation: abs(dYaw) < flickAmp * 0.85 && abs(dRoll) < tiltAmp * 0.9
-        )
-        detectFlick(
-            t: t, pose: pose, value: dYaw, rate: pose.yawRate,
-            flick: &yawF, amp: flickAmp, ret: returnBand, maxDur: maxFlick, minRate: minRate,
-            pos: .lookLeft, neg: .lookRight,
-            isolation: abs(dPitch) < flickAmp * 0.75
-        )
-        detectFlick(
-            t: t, pose: pose, value: dRoll, rate: pose.rollRate,
-            flick: &rollF, amp: tiltAmp, ret: returnBand, maxDur: maxFlick, minRate: minRate * 0.8,
-            pos: .tiltRight, neg: .tiltLeft,
-            isolation: abs(dYaw) < flickAmp
-        )
-        detectFlick(
-            t: t, pose: pose, value: dFlex, rate: pose.pitchRate,
-            flick: &flexF, amp: nodAmp * 1.15, ret: returnBand, maxDur: 1.1, minRate: minRate * 0.5,
-            pos: .leanForward, neg: .leanBack,
-            isolation: abs(dYaw) < flickAmp * 0.7 && abs(dRoll) < tiltAmp * 0.8
-        )
-        detectRoll(t: t, pose: pose, dRoll: dRoll, dYaw: dYaw, amp: tiltAmp)
+        detectPitch(pose, value: dPitch, flex: dFlex, lookAmp: lookAmp, nodAmp: nodAmp,
+                    ret: returnBand, minRate: minRate,
+                    isolated: abs(dYaw) < lookAmp && abs(dRoll) < tiltAmp)
+        detectYaw(pose, value: dYaw, lookAmp: lookAmp, shakeAmp: nodAmp, ret: returnBand,
+                  minRate: minRate, isolated: abs(dPitch) < lookAmp && abs(dRoll) < tiltAmp)
+        if rollNeedsCenter {
+            if abs(dRoll) <= returnBand, abs(pose.rollRate) < 0.5 {
+                if rollSettledAt == nil { rollSettledAt = t }
+                if let rollSettledAt, t - rollSettledAt >= 0.12 { rollNeedsCenter = false }
+            } else {
+                rollSettledAt = nil
+            }
+        }
+        let isolatedTilt = abs(dYaw) < lookAmp && abs(dPitch) < nodAmp
+        detectHold(t: t, pose: pose, dRoll: dRoll, amp: tiltAmp, isolated: isolatedTilt)
+        if !rollNeedsCenter {
+            detectTilt(pose, value: dRoll, amp: tiltAmp, ret: returnBand, minRate: minRate * 0.8,
+                       isolated: isolatedTilt)
+            if !rollNeedsCenter { detectRoll(t: t, pose: pose, dRoll: dRoll, amp: tiltAmp) }
+        }
     }
 
-    private func detectFlick(
-        t: TimeInterval,
-        pose: HeadPose,
-        value: Double,
-        rate: Double,
-        flick: inout Flick,
-        amp: Double,
-        ret: Double,
-        maxDur: Double,
-        minRate: Double,
-        pos: GestureKind,
-        neg: GestureKind,
-        isolation: Bool
+    private func detectTilt(
+        _ pose: HeadPose, value: Double, amp: Double, ret: Double, minRate: Double, isolated: Bool
     ) {
-        if !isolation {
-            flick.dir = 0
+        let t = pose.time
+        guard isolated else {
+            if rollF.dir != 0 { awaitRollCenter() }
             return
         }
-        if flick.dir == 0 {
-            if value > amp, abs(rate) > minRate * 0.25 {
-                flick.dir = 1; flick.extremum = value; flick.started = t
-            } else if value < -amp, abs(rate) > minRate * 0.25 {
-                flick.dir = -1; flick.extremum = value; flick.started = t
-            }
+        if rollF.dir == 0 {
+            let dir = value < 0 ? -1 : 1
+            guard abs(value) >= amp, pose.rollRate * Double(dir) >= minRate else { return }
+            rollF = Excursion(dir: dir, extremum: abs(value), started: t)
             return
         }
-        if flick.dir == 1 { flick.extremum = max(flick.extremum, value) }
-        else { flick.extremum = min(flick.extremum, value) }
-
-        if t - flick.started > maxDur {
-            flick.dir = 0
-            return
-        }
-        let returned = flick.dir == 1 ? value < ret : value > -ret
-        if returned, abs(flick.extremum) >= amp {
-            let kind = flick.dir == 1 ? pos : neg
-            fire(kind, t: t, pose: pose, mag: Angle.deg(abs(flick.extremum)),
-                 conf: conf(mag: Angle.deg(abs(flick.extremum)), q: pose.quality))
-            flick.dir = 0
+        let offset = value * Double(rollF.dir)
+        rollF.extremum = max(rollF.extremum, offset)
+        if t - rollF.started > 0.85 {
+            awaitRollCenter()
+        } else if offset <= ret {
+            let tilt = rollF.dir > 0 ? GestureKind.tiltRight : .tiltLeft
+            let mag = Angle.deg(rollF.extremum)
+            awaitRollCenter()
+            fire(tilt, t: t, pose: pose, mag: mag, conf: conf(mag: mag, q: pose.quality))
         }
     }
 
-    private func detectNod(t: TimeInterval, pose: HeadPose, dPitch: Double, dYaw: Double, amp: Double, ret: Double) {
-        guard abs(dYaw) < amp * 0.7 else { return }
-        if !nodDown, dPitch < -amp {
-            nodDown = true; nodExt = dPitch; nodT0 = t
+    private func awaitRollCenter() {
+        rollNeedsCenter = true
+        rollSettledAt = nil
+        rollF = Excursion()
+    }
+
+    private func detectPitch(
+        _ pose: HeadPose, value: Double, flex: Double, lookAmp: Double, nodAmp: Double,
+        ret: Double, minRate: Double, isolated: Bool
+    ) {
+        let t = pose.time
+        if pitchNeedsCenter {
+            if abs(value) <= ret { pitchNeedsCenter = false }
+            return
         }
-        guard nodDown else { return }
-        nodExt = min(nodExt, dPitch)
-        if t - nodT0 > 0.7 {
-            nodDown = false
-        } else if dPitch > -ret * 0.9 {
-            let mag = Angle.deg(abs(nodExt))
-            fire(.nod, t: t, pose: pose, mag: mag, conf: conf(mag: mag, q: pose.quality))
-            nodTimes.append(t)
-            nodTimes = nodTimes.filter { t - $0 < 0.85 }
-            if nodTimes.count >= 2 {
-                fire(.doubleNod, t: t, pose: pose, mag: mag, conf: 0.9)
-                nodTimes.removeAll()
+        guard isolated else {
+            pitchF = Excursion()
+            pitchHeldAt = nil
+            return
+        }
+        if pitchF.dir == 0 {
+            let amp = value < 0 ? nodAmp : lookAmp
+            guard abs(value) >= amp, abs(pose.pitchRate) >= minRate else { return }
+            pitchF = Excursion(dir: value < 0 ? -1 : 1, extremum: abs(value), started: t)
+            pitchFlexPeak = flex
+            return
+        }
+
+        let offset = value * Double(pitchF.dir)
+        let elapsed = t - pitchF.started
+        pitchF.extremum = max(pitchF.extremum, offset)
+        if abs(flex) > abs(pitchFlexPeak) { pitchFlexPeak = flex }
+        if offset <= ret {
+            let mag = Angle.deg(pitchF.extremum)
+            if pitchF.dir < 0, elapsed <= 0.65, isActive(.nod) {
+                fire(.nod, t: t, pose: pose, mag: mag, conf: conf(mag: mag, q: pose.quality))
+            } else if elapsed <= 1.1, abs(pitchFlexPeak) >= nodAmp * 1.15 {
+                let lean = pitchFlexPeak > 0 ? GestureKind.leanForward : .leanBack
+                let flexMag = Angle.deg(abs(pitchFlexPeak))
+                fire(lean, t: t, pose: pose, mag: flexMag, conf: conf(mag: flexMag, q: pose.quality))
             }
-            nodDown = false
+            pitchF = Excursion()
+            pitchHeldAt = nil
+            return
+        }
+
+        // A nod returns promptly. A look keeps the chin near its peak briefly.
+        let look = pitchF.dir > 0 ? GestureKind.lookUp : .lookDown
+        if isActive(look), pitchF.extremum >= lookAmp, offset >= lookAmp * 0.8,
+           abs(pose.pitchRate) < 0.40 {
+            if pitchHeldAt == nil { pitchHeldAt = t }
+            if let pitchHeldAt, t - pitchHeldAt >= 0.24 {
+                let mag = Angle.deg(pitchF.extremum)
+                fire(look, t: t, pose: pose, mag: mag, conf: conf(mag: mag, q: pose.quality))
+                pitchNeedsCenter = true
+            }
+        } else {
+            pitchHeldAt = nil
+        }
+        if elapsed > 1.1 { pitchNeedsCenter = true }
+        if pitchNeedsCenter {
+            pitchF = Excursion()
+            pitchHeldAt = nil
         }
     }
 
-    private func detectShake(t: TimeInterval, pose: HeadPose, dYaw: Double, dPitch: Double, amp: Double) {
-        guard abs(dPitch) < amp * 0.85 else { return }
-        let sign = dYaw > amp * 0.55 ? 1 : (dYaw < -amp * 0.55 ? -1 : 0)
-        if sign != 0 {
-            if let last = yawSignChanges.last, last.1 != sign, t - last.0 < 0.55 {
-                yawSignChanges.append((t, sign))
-            } else if yawSignChanges.isEmpty || t - (yawSignChanges.last?.0 ?? t) > 0.18 {
-                if yawSignChanges.last?.1 != sign { yawSignChanges.append((t, sign)) }
+    private func detectYaw(
+        _ pose: HeadPose, value: Double, lookAmp: Double, shakeAmp: Double,
+        ret: Double, minRate: Double, isolated: Bool
+    ) {
+        let t = pose.time
+        let rate = abs(pose.yawRate)
+        if yawNeedsCenter {
+            if abs(value) <= ret, rate < 0.5 {
+                if yawSettledAt == nil { yawSettledAt = t }
+                if let yawSettledAt, t - yawSettledAt >= 0.12 { yawNeedsCenter = false }
+            } else {
+                yawSettledAt = nil
             }
+            return
         }
-        yawSignChanges = yawSignChanges.filter { t - $0.0 < 0.9 }
-        if yawSignChanges.count >= 3 {
-            let mag = Angle.deg(abs(dYaw))
-            fire(.shake, t: t, pose: pose, mag: max(18, mag), conf: 0.82)
-            shakeTimes.append(t)
-            shakeTimes = shakeTimes.filter { t - $0 < 1.1 }
-            if shakeTimes.count >= 2 {
-                fire(.doubleShake, t: t, pose: pose, mag: mag, conf: 0.9)
-                shakeTimes.removeAll()
+        guard isolated else {
+            yawF = Excursion()
+            yawReturnedAt = nil
+            return
+        }
+
+        let canShake = isActive(.shake)
+        if yawF.dir == 0 {
+            let amp = canShake ? shakeAmp : lookAmp
+            guard abs(value) >= amp, rate >= minRate else { return }
+            yawF = Excursion(dir: value < 0 ? -1 : 1, extremum: abs(value), started: t)
+            return
+        }
+
+        let offset = value * Double(yawF.dir)
+        let elapsed = t - yawF.started
+        let crossingTime = t - (yawReturnedAt ?? t)
+        if canShake, offset <= -shakeAmp, elapsed <= 0.85, crossingTime <= 0.26 {
+            let mag = Angle.deg(max(yawF.extremum, abs(value)))
+            fire(.shake, t: t, pose: pose, mag: mag, conf: conf(mag: mag, q: pose.quality))
+            yawF = Excursion()
+            yawReturnedAt = nil
+            yawSettledAt = nil
+            yawNeedsCenter = true
+            return
+        }
+        if offset > ret, yawReturnedAt == nil {
+            yawF.extremum = max(yawF.extremum, offset)
+            if elapsed > 0.95 {
+                yawF = Excursion()
+                yawSettledAt = nil
+                yawNeedsCenter = true
             }
-            yawSignChanges.removeAll()
+            return
         }
+
+        // Wait only while a fast return may carry through center into a shake.
+        if yawReturnedAt == nil { yawReturnedAt = t }
+        if canShake, elapsed <= 0.85, crossingTime < 0.26, rate >= 0.5 || offset < -ret {
+            return
+        }
+        if yawF.extremum >= lookAmp, elapsed <= 1.0 {
+            let look = yawF.dir > 0 ? GestureKind.lookLeft : .lookRight
+            let mag = Angle.deg(yawF.extremum)
+            fire(look, t: t, pose: pose, mag: mag, conf: conf(mag: mag, q: pose.quality))
+        }
+        yawF = Excursion()
+        yawReturnedAt = nil
     }
 
-    private func detectHold(t: TimeInterval, pose: HeadPose, dRoll: Double, amp: Double) {
+    private func detectHold(t: TimeInterval, pose: HeadPose, dRoll: Double, amp: Double, isolated: Bool) {
         let still = pose.gyroMag < 1.35
-        let dir = still && dRoll > amp * 1.05 ? 1 : (still && dRoll < -amp * 1.05 ? -1 : 0)
+        let hold = dRoll > 0 ? GestureKind.tiltRightHold : .tiltLeftHold
+        let dir = still && isolated && isActive(hold) && abs(dRoll) > amp ? (dRoll > 0 ? 1 : -1) : 0
         if dir == 0 {
             holdRollDir = 0
             holdRollSince = nil
@@ -344,19 +421,17 @@ public final class GestureEngine: @unchecked Sendable {
             holdRollFired = false
         }
         if !holdRollFired {
-            if t - (holdRollSince ?? t) >= config.holdDuration {
-                holdRollFired = true
+            if !rollNeedsCenter, t - (holdRollSince ?? t) >= config.holdDuration {
+                holdRollFired = fire(hold, t: t, pose: pose, mag: Angle.deg(abs(dRoll)), conf: 0.84)
+                if holdRollFired { awaitRollCenter() }
                 holdRepeatAt = t
-                fire(dir > 0 ? .tiltRightHold : .tiltLeftHold,
-                     t: t, pose: pose, mag: Angle.deg(abs(dRoll)), conf: 0.84)
             }
             return
         }
         // Held past the first fire: repeat at holdRepeatInterval for stepping actions.
         if t - holdRepeatAt >= config.holdRepeatInterval {
             holdRepeatAt = t
-            fireRepeat(dir > 0 ? .tiltRightHold : .tiltLeftHold,
-                       t: t, pose: pose, mag: Angle.deg(abs(dRoll)))
+            fireRepeat(hold, t: t, pose: pose, mag: Angle.deg(abs(dRoll)))
         }
     }
 
@@ -365,22 +440,27 @@ public final class GestureEngine: @unchecked Sendable {
                                 confidence: 0.7, magnitudeDeg: mag, repeated: true))
     }
 
-    private func detectRoll(t: TimeInterval, pose: HeadPose, dRoll: Double, dYaw: Double, amp: Double) {
+    private func detectRoll(t: TimeInterval, pose: HeadPose, dRoll: Double, amp: Double) {
         guard abs(pose.rollRate) > 1.25, abs(pose.yawRate) > 0.6, abs(pose.pitch) < Angle.rad(24) else { return }
         if dRoll > amp, pose.rollRate > 0 {
-            fire(.rollRight, t: t, pose: pose, mag: Angle.deg(dRoll), conf: 0.68)
+            if fire(.rollRight, t: t, pose: pose, mag: Angle.deg(dRoll), conf: 0.68) { awaitRollCenter() }
         } else if dRoll < -amp, pose.rollRate < 0 {
-            fire(.rollLeft, t: t, pose: pose, mag: Angle.deg(abs(dRoll)), conf: 0.68)
+            if fire(.rollLeft, t: t, pose: pose, mag: Angle.deg(abs(dRoll)), conf: 0.68) { awaitRollCenter() }
         }
     }
 
-    private func fire(_ kind: GestureKind, t: TimeInterval, pose: HeadPose, mag: Double, conf: Double) {
-        let companion = kind == .doubleNod || kind == .doubleShake
-        if !companion, t - lastAny < config.cooldown * 0.42 { return }
-        if let prev = lastFire[kind], t - prev < config.cooldown { return }
+    private func isActive(_ kind: GestureKind) -> Bool {
+        activeKinds?.contains(kind) ?? true
+    }
+
+    @discardableResult
+    private func fire(_ kind: GestureKind, t: TimeInterval, pose: HeadPose, mag: Double, conf: Double) -> Bool {
+        guard isActive(kind), t - lastAny >= config.cooldown * 0.42 else { return false }
+        if let prev = lastFire[kind], t - prev < config.cooldown { return false }
         lastFire[kind] = t
-        if !companion { lastAny = t }
+        lastAny = t
         onGesture?(GestureEvent(kind: kind, time: t, hostTime: pose.hostTime, confidence: conf, magnitudeDeg: mag))
+        return true
     }
 
     private func conf(mag: Double, q: Double) -> Double {

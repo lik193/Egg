@@ -15,6 +15,7 @@ public enum ActionKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case brightness
     case system
     case pasteText
+    case listen
 
     public var id: String { rawValue }
 
@@ -34,12 +35,26 @@ public enum ActionKind: String, Codable, CaseIterable, Identifiable, Sendable {
         case .brightness: return "Brightness"
         case .system: return "System"
         case .pasteText: return "Paste text"
+        case .listen: return "Start voice"
         }
     }
 }
 
 public enum MediaVerb: String, Codable, CaseIterable, Sendable {
     case playPause, next, previous, mute, unmute
+}
+
+public enum MediaPlayer: String, Codable, CaseIterable, Sendable {
+    case automatic, music, spotify, systemKeys
+
+    public var title: String {
+        switch self {
+        case .automatic: return "Automatic"
+        case .music: return "Apple Music"
+        case .spotify: return "Spotify"
+        case .systemKeys: return "System media keys"
+        }
+    }
 }
 
 public enum VolumeVerb: String, Codable, CaseIterable, Sendable {
@@ -88,6 +103,7 @@ public struct BoundAction: Codable, Equatable, Identifiable, Sendable {
     public var appleScript: String?
     public var text: String?
     public var media: MediaVerb?
+    public var mediaPlayer: MediaPlayer?
     public var volume: VolumeVerb?
     public var brightness: BrightnessVerb?
     public var system: SystemVerb?
@@ -96,7 +112,7 @@ public struct BoundAction: Codable, Equatable, Identifiable, Sendable {
 
     public enum CodingKeys: String, CodingKey {
         case id, kind, label, enabled, keystroke, shortcutName, url, appPath
-        case shell, appleScript, text, media, volume, brightness, system, amount
+        case shell, appleScript, text, media, mediaPlayer, volume, brightness, system, amount
     }
 
     public init(from decoder: Decoder) throws {
@@ -113,6 +129,7 @@ public struct BoundAction: Codable, Equatable, Identifiable, Sendable {
         appleScript = try c.decodeIfPresent(String.self, forKey: .appleScript)
         text = try c.decodeIfPresent(String.self, forKey: .text)
         media = try c.decodeIfPresent(MediaVerb.self, forKey: .media)
+        mediaPlayer = try c.decodeIfPresent(MediaPlayer.self, forKey: .mediaPlayer)
         volume = try c.decodeIfPresent(VolumeVerb.self, forKey: .volume)
         brightness = try c.decodeIfPresent(BrightnessVerb.self, forKey: .brightness)
         system = try c.decodeIfPresent(SystemVerb.self, forKey: .system)
@@ -132,6 +149,7 @@ public struct BoundAction: Codable, Equatable, Identifiable, Sendable {
         appleScript: String? = nil,
         text: String? = nil,
         media: MediaVerb? = nil,
+        mediaPlayer: MediaPlayer? = nil,
         volume: VolumeVerb? = nil,
         brightness: BrightnessVerb? = nil,
         system: SystemVerb? = nil,
@@ -149,6 +167,7 @@ public struct BoundAction: Codable, Equatable, Identifiable, Sendable {
         self.appleScript = appleScript
         self.text = text
         self.media = media
+        self.mediaPlayer = mediaPlayer
         self.volume = volume
         self.brightness = brightness
         self.system = system
@@ -156,7 +175,8 @@ public struct BoundAction: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var summary: String {
-        if !label.isEmpty { return label }
+        let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty, name != "Unassigned", kind != .none { return name }
         switch kind {
         case .none: return "Unassigned"
         case .keystroke: return keystroke?.display ?? "Shortcut"
@@ -168,10 +188,22 @@ public struct BoundAction: Codable, Equatable, Identifiable, Sendable {
         case .notification: return text ?? "Notify"
         case .speak: return text ?? "Speak"
         case .media: return media?.rawValue ?? "Media"
-        case .volume: return volume?.rawValue ?? "Volume"
+        case .volume:
+            switch volume {
+            case .up: return "Volume up"
+            case .down: return "Volume down"
+            case .muteToggle: return "Toggle mute"
+            case nil: return "Volume"
+            }
         case .brightness: return brightness?.rawValue ?? "Brightness"
-        case .system: return system?.rawValue ?? "System"
+        case .system:
+            switch system {
+            case .switchSpaceLeft: return "Space left"
+            case .switchSpaceRight: return "Space right"
+            default: return system?.rawValue ?? "System"
+            }
         case .pasteText: return text ?? "Paste"
+        case .listen: return kind.title
         }
     }
 
@@ -202,8 +234,31 @@ public struct GestureBinding: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct VoiceBinding: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var phrase: String
+    public var action: BoundAction
+
+    public init(id: UUID = UUID(), phrase: String = "", action: BoundAction = BoundAction()) {
+        self.id = id
+        self.phrase = phrase
+        self.action = action
+    }
+
+    public var isAssigned: Bool {
+        action.enabled && action.kind != .none && action.kind != .listen && !Self.normalized(phrase).isEmpty
+    }
+
+    public func matches(_ transcript: String) -> Bool {
+        isAssigned && Self.normalized(phrase) == Self.normalized(transcript)
+    }
+
+    private static func normalized(_ text: String) -> [Substring] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }
+    }
+}
+
 public struct AppSettings: Codable, Equatable, Sendable {
-    public var posture = PostureConfig()
     public var gesture = GestureConfig()
     public var invertPitch = false
     public var invertYaw = false
@@ -211,27 +266,84 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var invertFlexion = false
     public var invertLateral = false
     public var launchAtLogin = false
-    public var showDegreesInMenu = true
-    public var pauseGesturesWhenSlouchNudge = false
     public var globalPause = false
-    public var menuBarStyle: String = "iconAndTilt"
     public var bindings: [GestureBinding] = AppSettings.defaultBindings()
-    public var calibrationFlexSign: Double = 1
-    public var onboardingComplete = false
-    public var gravityFrame: GravityFrame?
+    private var savedVoiceBindings: [VoiceBinding]?
+    public var voiceBindings: [VoiceBinding] {
+        get { savedVoiceBindings ?? [] }
+        set { savedVoiceBindings = newValue }
+    }
+    private var savedDictation: DictationSettings?
+    public var dictation: DictationSettings {
+        get { savedDictation ?? DictationSettings() }
+        set { savedDictation = newValue }
+    }
+    private var savedCustomGestures: [CustomGesture]?
+    public var customGestures: [CustomGesture] {
+        get { savedCustomGestures ?? [] }
+        set { savedCustomGestures = newValue }
+    }
     public var yawDriftCorrection = true
+    public var uprightReference: GravityFrame?
 
     public init() {}
 
+    private enum CodingKeys: String, CodingKey {
+        case gesture, invertPitch, invertYaw, invertRoll, invertFlexion, invertLateral
+        case launchAtLogin, globalPause, bindings, savedVoiceBindings = "voiceBindings", yawDriftCorrection
+        case savedCustomGestures = "customGestures"
+        case uprightReference, savedDictation = "dictation"
+    }
+
+    public var activeGestureBindings: [GestureBinding] {
+        guard !globalPause else { return [] }
+        return bindings.filter {
+            $0.enabled && $0.action.enabled && $0.action.kind != .none
+                && (gesture.enabled || $0.action.kind == .listen)
+        }
+    }
+
+    public var activeVoiceBindings: [VoiceBinding] {
+        voiceBindings.filter(\.isAssigned)
+    }
+
+    public var activeCustomGestures: [CustomGesture] {
+        guard !globalPause else { return [] }
+        return customGestures.filter {
+            $0.examples.count >= 3 && $0.action.enabled && $0.action.kind != .none
+                && (gesture.enabled || $0.action.kind == .listen)
+        }
+    }
+
+    mutating func migrateDoubleGestures() {
+        for (previous, current) in [(GestureKind.doubleNod, GestureKind.nod), (.doubleShake, .shake)] {
+            guard let original = bindings.first(where: { $0.gesture == previous }) else { continue }
+            bindings.removeAll { $0.gesture == previous }
+            let existing = bindings.firstIndex(where: { $0.gesture == current })
+            if let existing, bindings[existing].action.kind != .none || !bindings[existing].enabled {
+                continue
+            }
+            var replacement = original
+            replacement.gesture = current
+            if previous == .doubleShake, original.action.kind == .notification,
+               original.action.label == "Ping", original.action.text == "AirPoise is listening." {
+                replacement.action = BoundAction(kind: .listen, enabled: original.action.enabled)
+            }
+            if let existing {
+                bindings[existing] = replacement
+            } else {
+                bindings.append(replacement)
+            }
+        }
+    }
+
     public static func defaultBindings() -> [GestureBinding] {
         [
-            GestureBinding(gesture: .doubleNod, action: .media(.playPause, label: "Play / Pause")),
+            GestureBinding(gesture: .nod, action: .media(.playPause, label: "Play / Pause")),
             GestureBinding(gesture: .lookLeft, action: .system(.switchSpaceLeft, label: "Space left")),
             GestureBinding(gesture: .lookRight, action: .system(.switchSpaceRight, label: "Space right")),
-            GestureBinding(gesture: .doubleShake, action: BoundAction(kind: .notification, label: "Ping", text: "AirPoise is listening.")),
+            GestureBinding(gesture: .shake, action: BoundAction(kind: .listen)),
             GestureBinding(gesture: .tiltLeftHold, action: .system(.missionControl, label: "Mission Control")),
-            GestureBinding(gesture: .nod, action: BoundAction(kind: .none, label: "Unassigned")),
-            GestureBinding(gesture: .shake, action: BoundAction(kind: .none, label: "Unassigned")),
             GestureBinding(gesture: .lookUp, action: BoundAction(kind: .none, label: "Unassigned")),
             GestureBinding(gesture: .lookDown, action: BoundAction(kind: .none, label: "Unassigned")),
             GestureBinding(gesture: .tiltLeft, action: BoundAction(kind: .none, label: "Unassigned")),
@@ -254,12 +366,12 @@ public enum Store {
     }
 
     public static var settingsURL: URL { appSupport.appendingPathComponent("settings.json") }
-    public static var statsURL: URL { appSupport.appendingPathComponent("stats.json") }
     public static var logURL: URL { appSupport.appendingPathComponent("events.log") }
 
     public static func loadSettings() -> AppSettings {
         guard let data = try? Data(contentsOf: settingsURL) else { return AppSettings() }
         var settings = (try? JSONDecoder().decode(AppSettings.self, from: data)) ?? AppSettings()
+        settings.migrateDoubleGestures()
         mergeDefaultBindings(&settings)
         return settings
     }
@@ -276,21 +388,6 @@ public enum Store {
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? enc.encode(s) {
             try? data.write(to: settingsURL, options: .atomic)
-        }
-    }
-
-    public static func loadStats() -> [String: DailyStats] {
-        guard let data = try? Data(contentsOf: statsURL),
-              let decoded = try? JSONDecoder().decode([String: DailyStats].self, from: data)
-        else { return [:] }
-        return decoded
-    }
-
-    public static func saveStats(_ map: [String: DailyStats]) {
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(map) {
-            try? data.write(to: statsURL, options: .atomic)
         }
     }
 }

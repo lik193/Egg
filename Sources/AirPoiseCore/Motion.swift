@@ -17,6 +17,8 @@ public struct HeadSample: Sendable {
     public var rotationRate: Vec3
     public var heading: Double
     public var ear: SensorEar
+    /// Changes when Core Motion starts a new stream, whose yaw origin may differ.
+    public var streamID: UUID?
 
     public init(
         time: TimeInterval,
@@ -26,7 +28,8 @@ public struct HeadSample: Sendable {
         userAcceleration: Vec3,
         rotationRate: Vec3,
         heading: Double,
-        ear: SensorEar
+        ear: SensorEar,
+        streamID: UUID? = nil
     ) {
         self.time = time
         self.hostTime = hostTime
@@ -36,6 +39,7 @@ public struct HeadSample: Sendable {
         self.rotationRate = rotationRate
         self.heading = heading
         self.ear = ear
+        self.streamID = streamID
     }
 }
 
@@ -171,11 +175,11 @@ public struct PoseConfig: Sendable {
     public var invertLateral = false
     /// Display/gesture smoothing (1€). Head motion at ~25 Hz:
     /// lower minCutoff = steadier at rest, higher beta = snappier while moving.
-    public var angleMinCutoff = 1.0
-    public var angleBeta = 0.03
-    /// Posture smoothing — slower, rejects nod noise.
-    public var postureMinCutoff = 0.55
-    public var postureBeta = 0.02
+    public var angleMinCutoff = 2.5
+    public var angleBeta = 0.08
+    /// Gravity smoothing for lean detection.
+    public var gravityMinCutoff = 0.55
+    public var gravityBeta = 0.02
     public var yawDriftCorrection = true
     /// °/s the yaw-zero chases raw yaw while the head is still.
     public var yawDriftRate = Angle.rad(0.9)
@@ -205,16 +209,15 @@ public final class PoseEstimator: @unchecked Sendable {
     private var emaDt: Double = 1 / 25
     private var lastEar: SensorEar?
     private var yawDrift = 0.0
+    private var headingUp = Vec3(0, 0, 1)
 
     public init() {}
 
     public var isCalibrated: Bool { frame != nil && reference != nil }
 
-    public func calibrate(from sample: HeadSample) {
-        reference = sample.attitude.normalized
-        frame = GravityFrame.capture(gravity: sample.gravity)
-        yawDrift = 0
-        yawF.reset(); pitchF.reset(); rollF.reset(); flexF.reset(); latF.reset()
+    public func calibrate(from sample: HeadSample, frame: GravityFrame? = nil) {
+        self.frame = frame ?? GravityFrame.capture(gravity: sample.gravity)
+        recaptureAttitude(from: sample)
     }
 
     public func restore(frame: GravityFrame) {
@@ -228,19 +231,22 @@ public final class PoseEstimator: @unchecked Sendable {
         yawF.reset(); pitchF.reset(); rollF.reset(); flexF.reset(); latF.reset()
     }
 
-    /// After a stream reset, keep gravity posture but re-zero yaw/pitch/roll relative pose.
+    /// Re-zero relative attitude while retaining the gravity reference.
     public func recaptureAttitude(from sample: HeadSample) {
         reference = sample.attitude.normalized
+        headingUp = sample.gravity.normalized * -1
         yawDrift = 0
-        yawF.reset(); pitchF.reset(); rollF.reset()
+        lastT = nil
+        emaDt = 1 / 25
+        lastEar = sample.ear
+        yawF.reset(); pitchF.reset(); rollF.reset(); flexF.reset(); latF.reset()
     }
 
     public func process(_ sample: HeadSample) -> HeadPose {
-        let dt = max(1e-3, lastT.map { sample.time - $0 } ?? 0.04)
-        emaDt = emaDt * 0.9 + dt * 0.1
-        lastT = sample.time
-        hz = 1 / emaDt
-
+        if reference == nil {
+            if frame == nil { calibrate(from: sample) }
+            else { recaptureAttitude(from: sample) }
+        }
         // Bud handoff (left → right or vice versa) can jump the attitude solution.
         // Gravity is continuous across buds; re-seed only the attitude reference.
         if config.recenterOnEarSwitch, sample.ear != .unknown,
@@ -249,20 +255,32 @@ public final class PoseEstimator: @unchecked Sendable {
             earSwitchCount += 1
         }
         lastEar = sample.ear
+        let dt = max(1e-3, lastT.map { sample.time - $0 } ?? 0.04)
+        emaDt = emaDt * 0.9 + dt * 0.1
+        lastT = sample.time
+        hz = 1 / emaDt
 
         yawF.minCutoff = config.angleMinCutoff; yawF.beta = config.angleBeta
         pitchF.minCutoff = config.angleMinCutoff; pitchF.beta = config.angleBeta
         rollF.minCutoff = config.angleMinCutoff; rollF.beta = config.angleBeta
-        flexF.minCutoff = config.postureMinCutoff; flexF.beta = config.postureBeta
-        latF.minCutoff = config.postureMinCutoff; latF.beta = config.postureBeta
+        flexF.minCutoff = config.gravityMinCutoff; flexF.beta = config.gravityBeta
+        latF.minCutoff = config.gravityMinCutoff; latF.beta = config.gravityBeta
 
-        let rel: Quat
-        if let reference {
-            rel = sample.attitude.bodyRelative(to: reference)
-        } else {
-            rel = .identity
-        }
-        var euler = rel.headphoneEuler
+        let axes = frame ?? GravityFrame.capture(gravity: sample.gravity)
+        let gravity = sample.gravity.normalized
+        let forward = gravity.dot(axes.forward)
+        let right = gravity.dot(axes.right)
+        let down = -gravity.dot(axes.up)
+        // Use the measured gravity for pitch and roll so the starting yaw and
+        // orientation of the underlying attitude frame cannot mix those axes.
+        var pitchRaw = atan2(-forward, hypot(right, down))
+        var rollRaw = atan2(right, down)
+
+        let relative = sample.attitude.bodyRelative(to: reference ?? sample.attitude)
+        let currentForward = relative.rotate(axes.forward)
+        let startHeading = axes.forward - headingUp * axes.forward.dot(headingUp)
+        let heading = currentForward - headingUp * currentForward.dot(headingUp)
+        var yawRaw = atan2(headingUp.dot(startHeading.cross(heading)), startHeading.dot(heading))
 
         // Yaw has no absolute anchor for headphones and drifts slowly over minutes.
         // While the head is measurably still, bleed the apparent yaw back toward
@@ -271,17 +289,17 @@ public final class PoseEstimator: @unchecked Sendable {
             let still = sample.rotationRate.length < config.yawDriftStillGyro
             if still {
                 let maxStep = config.yawDriftRate * dt
-                yawDrift += min(maxStep, max(-maxStep, Angle.wrap(euler.yaw - yawDrift)))
+                yawDrift += min(maxStep, max(-maxStep, Angle.wrap(yawRaw - yawDrift)))
             }
-            euler.yaw = Angle.wrap(euler.yaw - yawDrift)
+            yawRaw = Angle.wrap(yawRaw - yawDrift)
         }
-        if config.invertRoll { euler.roll = -euler.roll }
-        if config.invertPitch { euler.pitch = -euler.pitch }
-        if config.invertYaw { euler.yaw = -euler.yaw }
+        if config.invertRoll { rollRaw = -rollRaw }
+        if config.invertPitch { pitchRaw = -pitchRaw }
+        if config.invertYaw { yawRaw = -yawRaw }
 
-        let yaw = yawF.filter(euler.yaw, t: sample.time, wrapAngles: true)
-        let pitch = pitchF.filter(euler.pitch, t: sample.time, wrapAngles: true)
-        let roll = rollF.filter(euler.roll, t: sample.time, wrapAngles: true)
+        let yaw = yawF.filter(yawRaw, t: sample.time, wrapAngles: true)
+        let pitch = pitchF.filter(pitchRaw, t: sample.time, wrapAngles: true)
+        let roll = rollF.filter(rollRaw, t: sample.time, wrapAngles: true)
 
         var flexRaw = frame.map { $0.flexion(gravity: sample.gravity) } ?? 0
         var latRaw = frame.map { $0.lateral(gravity: sample.gravity) } ?? 0
@@ -290,12 +308,12 @@ public final class PoseEstimator: @unchecked Sendable {
         let flexion = flexF.filter(flexRaw, t: sample.time, wrapAngles: true)
         let lateral = latF.filter(latRaw, t: sample.time, wrapAngles: true)
 
-        // Gyro is in the headphone body frame (x right ear, y nose, z crown):
-        // turn = about z, nod = about x, ear tilt = about y.
+        // Measure global yaw about gravity, and pitch and tilt about the
+        // calibrated right-ear and nose axes in the headphone frame.
         let rr = sample.rotationRate
-        var yawRate = rr.z
-        var pitchRate = rr.x
-        var rollRate = rr.y
+        var yawRate = -rr.dot(gravity)
+        var pitchRate = rr.dot(axes.right)
+        var rollRate = rr.dot(axes.forward)
         if config.invertYaw { yawRate = -yawRate }
         if config.invertPitch { pitchRate = -pitchRate }
         if config.invertRoll { rollRate = -rollRate }
@@ -335,7 +353,7 @@ public final class HeadMotionService: NSObject, CMHeadphoneMotionManagerDelegate
 
     private var manager = CMHeadphoneMotionManager()
     private let queue = OperationQueue()
-    private var started = false
+    private var streamID: UUID?
     private var connected = false
     private var lastSampleAt: Date?
     private var lastResub = Date.distantPast
@@ -351,9 +369,9 @@ public final class HeadMotionService: NSObject, CMHeadphoneMotionManagerDelegate
 
     public var isAvailable: Bool { manager.isDeviceMotionAvailable }
     public var isActive: Bool { manager.isDeviceMotionActive }
-    public var isConnected: Bool { connected }
+    public var isConnected: Bool { lock.withLock { connected } }
     public var authorizationStatus: CMAuthorizationStatus { CMHeadphoneMotionManager.authorizationStatus() }
-    public var lastSampleDate: Date? { lastSampleAt }
+    public var lastSampleDate: Date? { lock.withLock { lastSampleAt } }
 
     public func start() {
         manager.delegate = self
@@ -366,22 +384,38 @@ public final class HeadMotionService: NSObject, CMHeadphoneMotionManagerDelegate
 
     public func stop() {
         watchdog?.cancel(); watchdog = nil
+        lock.lock()
+        defer { lock.unlock() }
+        manager.delegate = nil
         manager.stopDeviceMotionUpdates()
         manager.stopConnectionStatusUpdates()
-        started = false
+        streamID = nil
+        lastSampleAt = nil
         connected = false
     }
 
     public func headphoneMotionManagerDidConnect(_ manager: CMHeadphoneMotionManager) {
-        connected = true
+        let isCurrent = lock.withLock {
+            guard manager === self.manager, manager.delegate === self else { return false }
+            connected = true
+            return true
+        }
+        guard isCurrent else { return }
         log.info("headphones connected")
         DispatchQueue.main.async { self.onConnection?(true) }
         startUpdates()
     }
 
     public func headphoneMotionManagerDidDisconnect(_ manager: CMHeadphoneMotionManager) {
-        connected = false
-        started = false
+        let isCurrent = lock.withLock {
+            guard manager === self.manager, manager.delegate === self else { return false }
+            connected = false
+            lastSampleAt = nil
+            streamID = nil
+            manager.stopDeviceMotionUpdates()
+            return true
+        }
+        guard isCurrent else { return }
         log.info("headphones disconnected")
         DispatchQueue.main.async { self.onConnection?(false) }
     }
@@ -391,9 +425,10 @@ public final class HeadMotionService: NSObject, CMHeadphoneMotionManagerDelegate
         defer { lock.unlock() }
         onAvailability?(manager.isDeviceMotionAvailable)
         onAuthorization?(authorizationStatus)
-        guard manager.isDeviceMotionAvailable else { return }
-        guard !started else { return }
-        started = true
+        guard manager.delegate === self, manager.isDeviceMotionAvailable else { return }
+        guard streamID == nil else { return }
+        let id = UUID()
+        streamID = id
         manager.startDeviceMotionUpdates(to: queue) { [weak self] motion, error in
             guard let self else { return }
             if let error {
@@ -401,20 +436,29 @@ public final class HeadMotionService: NSObject, CMHeadphoneMotionManagerDelegate
                 return
             }
             guard let motion else { return }
-            self.lastSampleAt = Date()
-            self.connected = true
-            let sample = Self.convert(motion)
-            DispatchQueue.main.async { self.onSample?(sample) }
+            let isCurrent = self.lock.withLock {
+                guard self.streamID == id else { return false }
+                self.lastSampleAt = Date()
+                self.connected = true
+                return true
+            }
+            guard isCurrent else { return }
+            let sample = Self.convert(motion, streamID: id)
+            DispatchQueue.main.async {
+                guard self.lock.withLock({ self.streamID == id }) else { return }
+                self.onSample?(sample)
+            }
         }
     }
 
     public func resubscribe() {
         lock.lock()
-        manager.stopDeviceMotionUpdates()
         manager.delegate = nil
+        manager.stopDeviceMotionUpdates()
+        manager.stopConnectionStatusUpdates()
         manager = CMHeadphoneMotionManager()
         manager.delegate = self
-        started = false
+        streamID = nil
         lastSampleAt = nil
         lastResub = Date()
         lock.unlock()
@@ -432,15 +476,17 @@ public final class HeadMotionService: NSObject, CMHeadphoneMotionManagerDelegate
             self.onAvailability?(self.manager.isDeviceMotionAvailable)
             self.onAuthorization?(self.authorizationStatus)
             guard self.manager.isDeviceMotionAvailable else { return }
+            let state = self.lock.withLock { (self.lastSampleAt, self.streamID != nil, self.lastResub) }
+            let (lastSampleAt, started, lastResub) = state
             let stale: Bool
-            if let last = self.lastSampleAt {
+            if let last = lastSampleAt {
                 stale = Date().timeIntervalSince(last) > 8
             } else {
-                stale = self.started
+                stale = started
             }
-            if stale, Date().timeIntervalSince(self.lastResub) > 12 {
+            if stale, Date().timeIntervalSince(lastResub) > 12 {
                 self.resubscribe()
-            } else if !self.started {
+            } else if !started {
                 self.startUpdates()
             }
         }
@@ -448,7 +494,7 @@ public final class HeadMotionService: NSObject, CMHeadphoneMotionManagerDelegate
         watchdog = t
     }
 
-    private static func convert(_ m: CMDeviceMotion) -> HeadSample {
+    private static func convert(_ m: CMDeviceMotion, streamID: UUID) -> HeadSample {
         let q = m.attitude.quaternion
         let ear: SensorEar
         switch m.sensorLocation {
@@ -464,7 +510,8 @@ public final class HeadMotionService: NSObject, CMHeadphoneMotionManagerDelegate
             userAcceleration: Vec3(m.userAcceleration.x, m.userAcceleration.y, m.userAcceleration.z),
             rotationRate: Vec3(m.rotationRate.x, m.rotationRate.y, m.rotationRate.z),
             heading: m.heading,
-            ear: ear
+            ear: ear,
+            streamID: streamID
         )
     }
 }

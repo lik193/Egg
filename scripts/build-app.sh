@@ -19,9 +19,6 @@ cp "$BIN" "$APP/Contents/MacOS/AirPoise"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 cp "$ICNS" "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/Resources/AirPoise.entitlements" "$APP/Contents/Resources/AirPoise.entitlements"
-mkdir -p "$APP/Contents/Resources/Onboarding"
-cp "$ROOT/Resources/Onboarding/"*.png "$APP/Contents/Resources/Onboarding/"
-cp "$ROOT/Resources/Fonts/"*.ttf "$APP/Contents/Resources/"
 cat > "$APP/Contents/PkgInfo" <<'EOF'
 APPL????
 EOF

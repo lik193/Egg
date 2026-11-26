@@ -6,10 +6,11 @@ import AirPoiseCore
 
 enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
     case general = "General"
-    case posture = "Posture"
     case gestures = "Gestures"
+    case customGestures = "Custom Gestures"
     case actions = "Actions"
-    case today = "Today"
+    case voice = "Voice Commands"
+    case dictation = "Dictation"
     case about = "About"
 
     var id: String { rawValue }
@@ -17,10 +18,11 @@ enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
     var symbol: String {
         switch self {
         case .general: return "slider.horizontal.3"
-        case .posture: return "figure.stand"
         case .gestures: return "move.3d"
+        case .customGestures: return "waveform.path"
         case .actions: return "bolt.fill"
-        case .today: return "chart.bar.xaxis"
+        case .voice: return "waveform"
+        case .dictation: return "text.bubble"
         case .about: return "info.circle"
         }
     }
@@ -28,10 +30,11 @@ enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
     var color: Color {
         switch self {
         case .general: return Color(.systemGray)
-        case .posture: return .green
         case .gestures: return .purple
+        case .customGestures: return .indigo
         case .actions: return .orange
-        case .today: return .blue
+        case .voice: return .pink
+        case .dictation: return .blue
         case .about: return .teal
         }
     }
@@ -39,11 +42,10 @@ enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
 
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
-    @State private var selection: SettingsPage = .general
 
     var body: some View {
         NavigationSplitView {
-            List(SettingsPage.allCases, selection: $selection) { page in
+            List(SettingsPage.allCases, selection: $model.settingsPage) { page in
                 Label {
                     Text(page.rawValue)
                 } icon: {
@@ -55,17 +57,18 @@ struct SettingsView: View {
             .navigationSplitViewColumnWidth(min: 148, ideal: 168, max: 200)
         } detail: {
             Group {
-                switch selection {
+                switch model.settingsPage {
                 case .general: GeneralSettings()
-                case .posture: PostureSettings()
                 case .gestures: GestureSettings()
+                case .customGestures: CustomGestureSettings()
                 case .actions: BindingsSettings()
-                case .today: StatsSettings()
+                case .voice: VoiceSettings()
+                case .dictation: DictationPreferences()
                 case .about: AboutSettings()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle(selection.rawValue)
+            .navigationTitle(model.settingsPage.rawValue)
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 620, idealWidth: 660, minHeight: 460)
@@ -77,13 +80,6 @@ struct SettingsView: View {
 struct GeneralSettings: View {
     @EnvironmentObject var model: AppModel
     @State private var login = SMAppService.mainApp.status == .enabled
-
-    private var yawDriftBinding: Binding<Bool> {
-        Binding(
-            get: { model.settings.yawDriftCorrection },
-            set: { model.settings.yawDriftCorrection = $0; model.save() }
-        )
-    }
 
     var body: some View {
         Form {
@@ -97,7 +93,12 @@ struct GeneralSettings: View {
                 LabeledContent("Stream") {
                     HStack(spacing: 5) {
                         Circle().fill(model.live != nil ? Color.green : Color.secondary.opacity(0.4)).frame(width: 7, height: 7)
-                        Text(model.live != nil ? String(format: "%.0f Hz · %@ bud", model.hz, model.ear == .left ? "left" : model.ear == .right ? "right" : "auto") : "Idle")
+                        if let pose = model.live {
+                            let ear = pose.ear == .left ? "left" : pose.ear == .right ? "right" : "auto"
+                            Text(String(format: "%.0f Hz · %@ bud", pose.hz, ear))
+                        } else {
+                            Text("Idle")
+                        }
                     }
                 }
                 LabeledContent("Supported", value: "AirPods Pro · AirPods 3 / 4 · AirPods Max · Beats Fit Pro")
@@ -106,21 +107,26 @@ struct GeneralSettings: View {
 
             Section("Permissions") {
                 HStack {
-                    Label(model.accessibilityTrusted ? "Accessibility allowed" : "Accessibility needed for custom shortcuts",
+                    Label(model.accessibilityTrusted ? "Accessibility allowed" : "Accessibility access is off",
                           systemImage: model.accessibilityTrusted ? "checkmark.shield.fill" : "shield.lefthalf.filled.trianglebadge.exclamationmark")
                     .foregroundStyle(model.accessibilityTrusted ? .green : .orange)
                     Spacer()
                     if !model.accessibilityTrusted {
-                        Button("Grant…") { model.requestAccessibility() }
+                        Button("Open System Settings…") { model.openAccessibilitySettings() }
                             .controlSize(.small)
                     }
+                }
+                if !model.accessibilityTrusted {
+                    Text("Enable the copy of AirPoise you’re running under Privacy & Security → Accessibility. If it’s already listed, remove the existing entry and add the current app.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Text("Motion & Fitness is requested automatically. If denied: System Settings → Privacy & Security → Motion & Fitness.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Section("Startup & menu bar") {
+            Section("Startup") {
                 Toggle("Launch at login", isOn: $login)
                     .onChange(of: login) { _, on in
                         do {
@@ -130,88 +136,33 @@ struct GeneralSettings: View {
                             login = SMAppService.mainApp.status == .enabled
                         }
                     }
-                Toggle("Show degrees in menu bar", isOn: $model.settings.showDegreesInMenu)
-                Picker("Menu bar style", selection: $model.settings.menuBarStyle) {
-                    Text("Icon").tag("icon")
-                    Text("Icon + tilt").tag("iconAndTilt")
-                    Text("Score").tag("score")
-                }
             }
 
             Section("Accuracy") {
-                Toggle("Yaw drift correction", isOn: yawDriftBinding)
+                Toggle("Yaw drift correction", isOn: $model.settings.yawDriftCorrection)
                 Text("Headphone yaw drifts slowly (no magnetometer in the buds). While your head is still, AirPoise bleeds yaw back to center; deliberate turns are untouched.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Section("Axis fix") {
-                Text("AirPoise uses Apple's headphone frame (x = right ear, y = nose, z = crown). If one direction reads backwards on your buds, flip it here.")
+                Text("Use Calibrate upright in Gestures to align your AirPods. If a direction reads backwards after calibration, flip it here.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Toggle("Invert pitch (nod)", isOn: $model.settings.invertPitch)
                 Toggle("Invert yaw (look left / right)", isOn: $model.settings.invertYaw)
                 Toggle("Invert roll (ear tilt)", isOn: $model.settings.invertRoll)
                 Toggle("Invert head-forward", isOn: $model.settings.invertFlexion)
-                Toggle("Invert head-side", isOn: $model.settings.invertLateral)
-            }
-
-            Section {
-                Button("Re-run onboarding") { model.rerunOnboarding() }
-                Button("Clear calibration", role: .destructive, action: model.clearCalibration)
             }
         }
         .formStyle(.grouped)
-        .onAppear { model.refreshPermissions(); login = SMAppService.mainApp.status == .enabled }
-        .onChange(of: model.settings) { _, _ in model.save() }
-    }
-}
-
-// MARK: - Posture
-
-struct PostureSettings: View {
-    @EnvironmentObject var model: AppModel
-    var p: Binding<PostureConfig> { $model.settings.posture }
-
-    var body: some View {
-        Form {
-            Section {
-                Toggle("Posture coach", isOn: p.enabled)
-                Text("Measures how far your chin drifts forward (flexion) and how far your head lists sideways, relative to your calibrated upright.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Thresholds") {
-                SliderRow(title: "Excellent ≤", value: p.excellentMax, range: 3...15, unit: "°")
-                SliderRow(title: "Good ≤", value: p.goodMax, range: 8...22, unit: "°")
-                SliderRow(title: "Nudge after", value: p.leanMax, range: 14...35, unit: "°")
-                SliderRow(title: "Side-tilt warn", value: p.lateralWarn, range: 8...30, unit: "°")
-            }
-
-            Section("Timing") {
-                SliderRow(title: "Hold before nudge", value: p.slouchHold, range: 3...30, unit: "s")
-                SliderRow(title: "Cooldown between nudges", value: p.nudgeCooldown, range: 20...300, unit: "s")
-                SliderRow(title: "Break reminder every", value: p.breakEveryMinutes, range: 0...120, unit: " min")
-                Text("Hysteresis on thresholds plus these holds keep the coach from nagging over noise.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Nudge style") {
-                Toggle("Overlay card", isOn: p.overlayEnabled)
-                Toggle("Notification", isOn: p.notificationsEnabled)
-                Toggle("Sound", isOn: p.soundEnabled)
-                Toggle("Speak the cue", isOn: p.speakEnabled)
-                Toggle("Ignore while walking", isOn: p.ignoreWhenWalking)
-            }
-
-            Section {
-                Button("Send test nudge") { model.testNudge() }
+        .onAppear { login = SMAppService.mainApp.status == .enabled }
+        .task {
+            while !Task.isCancelled {
+                model.refreshPermissions()
+                try? await Task.sleep(for: .seconds(1))
             }
         }
-        .formStyle(.grouped)
-        .onChange(of: model.settings) { _, _ in model.save() }
     }
 }
 
@@ -223,9 +174,28 @@ struct GestureSettings: View {
 
     var body: some View {
         Form {
+            Section("Upright reference") {
+                LabeledContent(model.settings.uprightReference == nil ? "Automatic reference" : "Upright saved") {
+                    if model.isCalibrating {
+                        Button("Done") { model.cancelUprightCalibration() }
+                    } else {
+                        Button(model.settings.uprightReference == nil ? "Calibrate upright" : "Recalibrate upright") {
+                            model.startUprightCalibration()
+                        }
+                        .disabled(!model.canUseLiveMotion)
+                    }
+                }
+                Text(calibrationDetail)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
             Section {
-                Toggle("Head-gesture shortcuts", isOn: g.enabled)
-                Text("Gestures fire on excursions that return to center, relative to a slow rest pose — sitting still in a slouch never counts as a nod.")
+                Toggle("Gesture shortcuts", isOn: g.enabled)
+                Text("When off, gestures assigned to Start voice still listen for a command.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("Hold your chin up or down briefly for Look up or Look down. For Nod, dip your chin quickly and return to center.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -255,7 +225,13 @@ struct GestureSettings: View {
             }
         }
         .formStyle(.grouped)
-        .onChange(of: model.settings) { _, _ in model.save() }
+        .onDisappear { model.cancelUprightCalibration() }
+    }
+
+    private var calibrationDetail: String {
+        if !model.calibrationMessage.isEmpty { return model.calibrationMessage }
+        if model.live == nil { return "Connect your AirPods to calibrate." }
+        return "Face forward in your usual sitting position, then click Calibrate upright."
     }
 }
 
@@ -263,29 +239,44 @@ struct GestureSettings: View {
 
 struct BindingsSettings: View {
     @EnvironmentObject var model: AppModel
-    @State private var selected: GestureKind = .doubleNod
+    @State private var selected: GestureKind = .nod
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
+                Picker("Gesture", selection: $selected) {
                     ForEach(GestureKind.allCases) { kind in
-                        GestureChip(
-                            kind: kind,
-                            summary: model.binding(for: kind)?.action.summary ?? "—",
-                            isSelected: selected == kind
-                        )
-                        .onTapGesture { selected = kind }
+                        Text(kind.title).tag(kind)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .frame(maxWidth: 260)
+                Text(selected.hint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    if model.checkingGesture {
+                        Button("Done") { model.stopGestureCheck() }
+                    } else {
+                        Button("Detect a gesture") { model.startGestureCheck() }
+                            .disabled(!model.canUseLiveMotion)
+                    }
+                    if model.checkingGesture {
+                        Text(model.detectedGesture.map { "Detected \($0.title). Gesture actions are paused." }
+                             ?? "Make a gesture to select it. Gesture actions are paused.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
 
             Divider()
 
             if let idx = model.settings.bindings.firstIndex(where: { $0.gesture == selected }) {
-                ActionEditor(binding: $model.settings.bindings[idx])
+                let binding = $model.settings.bindings[idx]
+                ActionEditor(action: binding.action, enabled: binding.enabled)
+                    .id(binding.wrappedValue.id)
             } else {
                 ContentUnavailableView(
                     "No binding for \(selected.title)",
@@ -301,53 +292,141 @@ struct BindingsSettings: View {
                 }
             }
         }
-        .onChange(of: model.settings) { _, _ in model.save() }
+        .onReceive(model.$detectedGesture) { kind in
+            if let kind { selected = kind }
+        }
+        .onDisappear { model.stopGestureCheck() }
     }
 }
 
-struct GestureChip: View {
-    let kind: GestureKind
-    let summary: String
-    let isSelected: Bool
+// MARK: - Voice
+
+struct VoiceSettings: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var selectedID: UUID?
+
+    private var selectedIndex: Int? {
+        let bindings = model.settings.voiceBindings
+        return bindings.firstIndex { $0.id == selectedID } ?? bindings.indices.first
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(kind.title)
-                .font(.system(size: 11.5, weight: .semibold))
-            Text(summary)
-                .font(.system(size: 9.5))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Choose Voice commands in the menu bar or use a Start voice gesture. Say the full phrase and pause to run its action.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+
+                HStack {
+                    if let index = selectedIndex {
+                        let currentID = model.settings.voiceBindings[index].id
+                        Picker("Phrase", selection: Binding(
+                            get: { currentID },
+                            set: { selectedID = $0 }
+                        )) {
+                            ForEach(model.settings.voiceBindings) { binding in
+                                Text(binding.phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                     ? "New phrase" : binding.phrase)
+                                    .tag(binding.id)
+                            }
+                        }
+                        .frame(maxWidth: 230)
+                    }
+                    Button {
+                        let binding = VoiceBinding()
+                        model.settings.voiceBindings.append(binding)
+                        selectedID = binding.id
+                    } label: {
+                        Label("Add phrase", systemImage: "plus")
+                    }
+                    if let index = selectedIndex {
+                        let currentID = model.settings.voiceBindings[index].id
+                        Button(role: .destructive) {
+                            model.settings.voiceBindings.removeAll { $0.id == currentID }
+                            selectedID = nil
+                        } label: {
+                            Label("Remove phrase", systemImage: "minus")
+                        }
+                    }
+                }
+            }
+            .padding(16)
+
+            if let index = selectedIndex {
+                let binding = $model.settings.voiceBindings[index]
+                ActionEditor(action: binding.action, enabled: binding.action.enabled, phrase: binding.phrase)
+                    .id(binding.wrappedValue.id)
+            } else {
+                ContentUnavailableView(
+                    "No voice phrases",
+                    systemImage: "waveform",
+                    description: Text("Add a phrase and choose the action it will run.")
+                )
+            }
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 7)
-        .background(
-            isSelected ? AnyShapeStyle(.tint.opacity(0.9)) : AnyShapeStyle(Color.primary.opacity(0.06)),
-            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-        )
-        .foregroundStyle(isSelected ? .white : .primary)
-        .animation(.easeOut(duration: 0.15), value: isSelected)
+    }
+}
+
+// MARK: - Dictation
+
+struct DictationPreferences: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Stop phrase", text: $model.settings.dictation.stopPhrase, prompt: Text("Off"))
+                    .help("Leave blank to disable the spoken stop phrase.")
+                Stepper(value: $model.settings.dictation.pauseLength, in: 0...30, step: 0.5) {
+                    LabeledContent("Pause to submit", value: pauseDescription)
+                }
+                .help("Set to Off to finish with the stop phrase or Insert now.")
+            } footer: {
+                Text("Focus a text field, then choose Dictate from the menu bar. AirPoise inserts your text when you say the stop phrase, pause for the selected time, or click Insert now.")
+            }
+
+            if !model.accessibilityTrusted {
+                Section {
+                    Button("Open Accessibility settings…") { model.openAccessibilitySettings() }
+                } footer: {
+                    Text("Allow Accessibility access to insert text into other apps. You can also copy the transcript from the dictation card.")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { model.refreshPermissions() }
+    }
+
+    private var pauseDescription: String {
+        let seconds = model.settings.dictation.effectivePauseLength
+        return seconds == 0 ? "Off" : seconds.formatted(.number.precision(.fractionLength(0...1))) + " s"
     }
 }
 
 // MARK: - Action editor
 
 struct ActionEditor: View {
-    @Binding var binding: GestureBinding
+    @EnvironmentObject private var model: AppModel
+    @Binding var action: BoundAction
+    var enabled: Binding<Bool>
+    var phrase: Binding<String>?
+    @State private var testResult: String?
 
     var body: some View {
         Form {
             Section {
-                Toggle("Enabled", isOn: $binding.enabled)
-                Picker("Action type", selection: $binding.action.kind) {
-                    ForEach(ActionKind.allCases) { k in
-                        Text(k.title).tag(k)
+                if let phrase {
+                    TextField("Spoken phrase", text: phrase, prompt: Text("Next track"))
+                }
+                Toggle("Enabled", isOn: enabled)
+                Picker("Action type", selection: Binding(get: { action.kind }, set: selectKind)) {
+                    ForEach(ActionKind.allCases.filter { phrase == nil || $0 != .listen }) { kind in
+                        Text(kind.title).tag(kind)
                     }
                 }
-                TextField("Label", text: $binding.action.label, prompt: Text("Shown next to the gesture"))
             }
 
-            switch binding.action.kind {
+            switch action.kind {
             case .none:
                 ContentUnavailableView(
                     "Unassigned",
@@ -357,127 +436,169 @@ struct ActionEditor: View {
                 .frame(minHeight: 120)
             case .keystroke:
                 Section("Keyboard shortcut") {
-                    HStack {
-                        Text(binding.action.keystroke?.display ?? "Awaiting keys…")
-                            .font(.headline.monospaced())
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                        KeyCaptureButton { ks in
-                            binding.action.keystroke = ks
-                            if binding.action.label.isEmpty { binding.action.label = ks.display }
-                        }
-                        .controlSize(.small)
+                    ShortcutRecorder(shortcut: action.keystroke) { keystroke in
+                        action.keystroke = keystroke
                     }
                     Text("Requires Accessibility permission.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+            case .listen:
+                Section("Voice") {
+                    Text("Listens for a saved command. Set up phrases in Voice Commands.")
+                        .foregroundStyle(.secondary)
+                }
             case .shortcutApp:
                 Section("Shortcuts") {
-                    TextField("Shortcut name", text: string($binding.action.shortcutName), prompt: Text("Exact name from the Shortcuts app"))
+                    TextField("Shortcut name", text: string($action.shortcutName), prompt: Text("Exact name from the Shortcuts app"))
                 }
             case .openURL:
                 Section("URL") {
-                    TextField("https://…", text: string($binding.action.url))
+                    TextField("https://…", text: string($action.url))
                         .autocorrectionDisabled()
                 }
             case .openApp:
                 Section("Application") {
                     HStack {
-                        TextField("Path", text: string($binding.action.appPath))
+                        TextField("Path", text: string($action.appPath))
                         Button("Choose…") { pickApp() }.controlSize(.small)
                     }
                 }
             case .shell:
                 Section("Shell command") {
-                    TextField("zsh -lc …", text: string($binding.action.shell), axis: .vertical)
+                    TextField("zsh -lc …", text: string($action.shell), axis: .vertical)
                         .lineLimit(2, reservesSpace: true)
                         .font(.body.monospaced())
                 }
             case .appleScript:
                 Section("AppleScript") {
-                    TextField("tell application …", text: string($binding.action.appleScript), axis: .vertical)
+                    TextField("tell application …", text: string($action.appleScript), axis: .vertical)
                         .lineLimit(4, reservesSpace: true)
                         .font(.body.monospaced())
                 }
             case .notification:
                 Section("Notification") {
-                    TextField("Body", text: string($binding.action.text))
+                    TextField("Body", text: string($action.text))
                 }
             case .speak:
                 Section("Speak") {
-                    TextField("Text to say", text: string($binding.action.text))
+                    TextField("Text to say", text: string($action.text))
                 }
             case .pasteText:
                 Section("Paste text") {
-                    TextField("Text to paste", text: string($binding.action.text), axis: .vertical)
+                    TextField("Text to paste", text: string($action.text), axis: .vertical)
                         .lineLimit(2, reservesSpace: true)
                     Text("Copies the text and sends ⌘V. Requires Accessibility.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             case .media:
-                Section("Media key") {
-                    Picker("Key", selection: opt($binding.action.media)) {
-                        ForEach(MediaVerb.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                Section("Media") {
+                    Picker("Action", selection: opt($action.media)) {
+                        ForEach(MediaVerb.allCases, id: \.self) { Text(verbTitle($0.rawValue)).tag($0) }
+                    }
+                    if action.media != .mute && action.media != .unmute {
+                        Picker("Player", selection: opt($action.mediaPlayer)) {
+                            ForEach(MediaPlayer.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        Text("Apple Music and Spotify use Automation permission. System media keys use Accessibility.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             case .volume:
                 Section("Volume") {
-                    Picker("Direction", selection: opt($binding.action.volume)) {
-                        ForEach(VolumeVerb.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    Picker("Direction", selection: opt($action.volume)) {
+                        ForEach(VolumeVerb.allCases, id: \.self) { Text(verbTitle($0.rawValue)).tag($0) }
                     }
-                    Stepper(value: amount($binding.action, min: 1, max: 50), in: 1...50) {
-                        HStack {
-                            Text("Change per fire")
-                            Spacer()
-                            Text("\(binding.action.amount)%")
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                    if action.volume != .muteToggle {
+                        Stepper(value: amount($action, min: 1, max: 50), in: 1...50) {
+                            HStack {
+                                Text("Change per fire")
+                                Spacer()
+                                Text("\(min(50, max(1, action.amount)))%")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
-                    Text("Hold keeps repeating every 0.35s (see Gestures).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             case .brightness:
                 Section("Brightness") {
-                    Picker("Direction", selection: opt($binding.action.brightness)) {
-                        ForEach(BrightnessVerb.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    Picker("Direction", selection: opt($action.brightness)) {
+                        ForEach(BrightnessVerb.allCases, id: \.self) { Text(verbTitle($0.rawValue)).tag($0) }
                     }
-                    Stepper(value: amount($binding.action, min: 1, max: 16), in: 1...16) {
+                    Stepper(value: amount($action, min: 1, max: 16), in: 1...16) {
                         HStack {
                             Text("Steps per fire")
                             Spacer()
-                            Text("\(binding.action.amount)")
+                            Text("\(min(16, max(1, action.amount)))")
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    Text("Hold keeps repeating every 0.35s (see Gestures).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             case .system:
                 Section("System action") {
-                    Picker("Action", selection: opt($binding.action.system)) {
-                        ForEach(SystemVerb.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    Picker("Action", selection: opt($action.system)) {
+                        ForEach(SystemVerb.allCases, id: \.self) { Text(verbTitle($0.rawValue)).tag($0) }
+                    }
+                    if action.system == .switchSpaceLeft || action.system == .switchSpaceRight {
+                        Text("Enable the matching desktop shortcut in System Settings → Keyboard → Keyboard Shortcuts → Mission Control. Create a neighboring desktop in Mission Control.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
 
-            Section {
-                Button {
-                    AppModel.shared.runner.run(binding.action)
-                } label: {
-                    Label("Fire now (test)", systemImage: "play.fill")
+            if action.kind != .none {
+                Section {
+                    TextField("Display name", text: $action.label, prompt: Text("Optional"))
+                    Button {
+                        testResult = "Running action…"
+                        model.runner.run(action) { result in
+                            testResult = result.isEmpty ? "Action sent." : result
+                        }
+                    } label: {
+                        Label("Test action", systemImage: "play.fill")
+                    }
+                    if let testResult {
+                        Text(testResult)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .disabled(binding.action.kind == .none)
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func selectKind(_ kind: ActionKind) {
+        guard action.kind != kind else { return }
+        var updated = action
+        updated.kind = kind
+        updated.label = ""
+        switch kind {
+        case .media: updated.media = updated.media ?? .playPause
+        case .volume: updated.volume = updated.volume ?? .up
+        case .brightness: updated.brightness = updated.brightness ?? .up
+        case .system: updated.system = updated.system ?? .missionControl
+        default: break
+        }
+        testResult = nil
+        action = updated
+    }
+
+    private func verbTitle(_ rawValue: String) -> String {
+        switch rawValue {
+        case "playPause": return "Play / Pause"
+        case "muteToggle": return "Mute / Unmute"
+        case "appExpose": return "App Exposé"
+        default:
+            return rawValue.replacingOccurrences(
+                of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression
+            ).capitalized
+        }
     }
 
     private func string(_ b: Binding<String?>) -> Binding<String> {
@@ -507,98 +628,7 @@ struct ActionEditor: View {
         panel.canChooseDirectories = false
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         if panel.runModal() == .OK, let url = panel.url {
-            binding.action.appPath = url.path
-        }
-    }
-}
-
-// MARK: - Today
-
-struct StatsSettings: View {
-    @EnvironmentObject var model: AppModel
-    var s: DailyStats { model.today }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Today's posture")
-                        .font(.title2.weight(.semibold))
-                    Text(Date(), format: .dateTime.weekday(.wide).month(.wide).day())
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack(spacing: 16) {
-                    ScoreRing(score: s.score)
-                        .scaleEffect(1.8)
-                        .frame(width: 90, height: 90)
-                    VStack(alignment: .leading, spacing: 6) {
-                        StatRow(label: "Worn", value: hm(s.worn))
-                        StatRow(label: "Nudges", value: "\(s.nudges)")
-                        StatRow(label: "Gestures fired", value: "\(s.gestures)")
-                        StatRow(label: "Breaks taken", value: "\(s.breaksTaken)")
-                    }
-                    Spacer()
-                }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    Bar(label: "Excellent", seconds: s.excellent, color: .green, total: max(1, s.totalTracked))
-                    Bar(label: "Good", seconds: s.good, color: .mint, total: max(1, s.totalTracked))
-                    Bar(label: "Leaning", seconds: s.leaning, color: .orange, total: max(1, s.totalTracked))
-                    Bar(label: "Slouch", seconds: s.slouch, color: .red, total: max(1, s.totalTracked))
-                    Bar(label: "Tilted", seconds: s.tilted, color: .yellow, total: max(1, s.totalTracked))
-                }
-
-                Text("All processing is on-device. Motion data never leaves this Mac.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(24)
-        }
-        .frame(minWidth: 420)
-    }
-
-    private func hm(_ sec: Double) -> String {
-        let m = Int(sec / 60)
-        return String(format: "%d:%02d", m / 60, m % 60)
-    }
-}
-
-struct StatRow: View {
-    let label: String
-    let value: String
-    var body: some View {
-        HStack {
-            Text(label).foregroundStyle(.secondary)
-            Spacer()
-            Text(value).monospacedDigit().fontWeight(.semibold)
-        }
-        .font(.callout)
-    }
-}
-
-struct Bar: View {
-    let label: String
-    let seconds: Double
-    let color: Color
-    let total: Double
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(label)
-                Spacer()
-                Text(String(format: "%.0f min", seconds / 60)).foregroundStyle(.secondary)
-            }
-            .font(.callout)
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.07))
-                    Capsule().fill(color.gradient)
-                        .frame(width: max(3, g.size.width * seconds / total))
-                }
-            }
-            .frame(height: 8)
+            action.appPath = url.path
         }
     }
 }
@@ -614,7 +644,7 @@ struct AboutSettings: View {
                 .foregroundStyle(.tint)
             Text("AirPoise")
                 .font(.title.bold())
-            Text("Posture coaching and head-gesture shortcuts,\npowered by Apple's fused AirPods motion pipeline.")
+            Text("AirPods gesture shortcuts, voice commands, and dictation.")
                 .font(.body)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
@@ -647,66 +677,5 @@ struct SliderRow: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 56, alignment: .trailing)
         }
-    }
-}
-
-// MARK: - Key capture
-
-struct KeyCaptureButton: View {
-    var onCapture: (Keystroke) -> Void
-    @State private var listening = false
-
-    var body: some View {
-        Button(listening ? "Press keys…" : "Record") { listening = true }
-            .background(KeyMonitor(active: $listening, onCapture: onCapture))
-    }
-}
-
-struct KeyMonitor: NSViewRepresentable {
-    @Binding var active: Bool
-    var onCapture: (Keystroke) -> Void
-
-    func makeNSView(context: Context) -> KeyMonitorView {
-        let v = KeyMonitorView()
-        v.onCapture = { ks in
-            onCapture(ks)
-            active = false
-        }
-        return v
-    }
-
-    func updateNSView(_ nsView: KeyMonitorView, context: Context) {
-        nsView.listening = active
-        if active { nsView.window?.makeFirstResponder(nsView) }
-    }
-}
-
-final class KeyMonitorView: NSView {
-    var listening = false
-    var onCapture: ((Keystroke) -> Void)?
-    override var acceptsFirstResponder: Bool { true }
-    override func keyDown(with event: NSEvent) {
-        guard listening else { return }
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        onCapture?(Keystroke(
-            keyCode: event.keyCode,
-            shift: flags.contains(.shift),
-            control: flags.contains(.control),
-            option: flags.contains(.option),
-            command: flags.contains(.command),
-            fn: flags.contains(.function),
-            display: describe(event)
-        ))
-    }
-
-    private func describe(_ event: NSEvent) -> String {
-        var parts: [String] = []
-        let f = event.modifierFlags
-        if f.contains(.control) { parts.append("⌃") }
-        if f.contains(.option) { parts.append("⌥") }
-        if f.contains(.shift) { parts.append("⇧") }
-        if f.contains(.command) { parts.append("⌘") }
-        parts.append(event.charactersIgnoringModifiers?.uppercased() ?? "key \(event.keyCode)")
-        return parts.joined()
     }
 }
