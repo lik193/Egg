@@ -9,12 +9,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/jaskirat1616/AirPoise/releases/latest"><img src="https://img.shields.io/badge/download-DMG-black?style=flat-square" alt="Download"></a>
   <a href="#what-you-need"><img src="https://img.shields.io/badge/macOS-14%2B-black?style=flat-square" alt="macOS 14+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e31b23?style=flat-square" alt="MIT"></a>
 </p>
-
-**[Download AirPoise 1.0.0](https://github.com/jaskirat1616/AirPoise/releases/latest)** — open the DMG and drag the app onto Applications.
 
 AirPoise uses AirPods motion sensors to run shortcuts when you nod, shake, glance, or tilt. Use voice to run saved actions or dictate into another app.
 
@@ -26,7 +23,7 @@ This is the **Mac app**. It is not the sitting cushion sold at airpoise.com.
 
 ## Quick start
 
-1. Install from the [DMG](https://github.com/jaskirat1616/AirPoise/releases/latest) (or build from source below).
+1. Build and open the app using the instructions below.
 2. Put on **AirPods Pro / 3 / 4 / Max** or **Beats Fit Pro**, and set them as the Mac’s sound output.
 3. Allow **Motion & Fitness** when asked.
 4. In **Settings → Gestures**, face forward and click **Calibrate upright** to save your current position. While calibration is open, you can raise your chin slightly with your ears level to help AirPoise distinguish looking up from ear tilt.
@@ -37,6 +34,14 @@ If macOS blocks the app: right-click AirPoise → **Open**.
 ---
 
 ## How to control it (shortcuts and more)
+
+### Changes in this version
+
+- Record custom head gestures and assign actions to them.
+- Run saved voice commands and dictate text into other apps, with configurable stop conditions.
+- Calibrate an upright position and optionally use a chin-up sample to improve direction detection.
+- Use expanded actions, including recorded keyboard shortcuts, media controls, text, and voice.
+- Navigate a simplified menu bar and Settings interface. The earlier posture coach and onboarding screens have been removed.
 
 Everything is in **Settings** (right-click the menu-bar icon → Settings).
 
@@ -53,6 +58,8 @@ Open **Settings → Actions**, choose a gesture, then choose what it should do. 
 | Mac system stuff | Mission Control, Spaces, screenshot, lock, Spotlight, sleep |
 | Notification, speak, or paste text | A ping, a spoken line, clipboard paste |
 | Start voice | Listen for a saved command |
+| Dictate | Insert spoken text into the focused field |
+| Activate Siri | Open Siri on the Mac |
 | Shell or AppleScript | Only if you write that command yourself |
 | Nothing | Leave it unassigned |
 
@@ -66,7 +73,7 @@ Open **Settings → Actions**, choose a gesture, then choose what it should do. 
 | Shake | Start voice |
 | Everything else | Off until you assign it |
 
-Turn a gesture off by setting its action to **Do nothing**, or turn off **Gestures** from the menu bar.
+Turn a gesture off by setting its action to **Do nothing**. The menu bar’s **Gestures** switch keeps **Start voice**, **Dictate**, and **Activate Siri** available. **Pause motion** suspends all head gestures.
 
 Keyboard shortcuts and Space switching need **Accessibility** (Settings → General → Open System Settings). Space switching also needs the corresponding shortcuts enabled under **System Settings → Keyboard → Keyboard Shortcuts → Mission Control** and a desktop in that direction.
 
@@ -78,7 +85,8 @@ For play/pause and track changes, **Media** can target Apple Music, Spotify, or 
 
 **Settings → Gestures**
 
-- Master on/off for all head shortcuts
+- **Gesture shortcuts** — toggle regular gesture shortcuts
+- **Pause motion shortcut** — record a global key combination that pauses or resumes motion from any app
 - **Sensitivity** — easier or harder to trigger
 - **Cooldown** — wait between triggers so you don’t double-fire
 - **Hold duration** — how long to hold a tilt
@@ -100,9 +108,15 @@ Use **Speak** as an action to read a line aloud with macOS text to speech.
 
 Place the cursor in a text field and choose **Dictate** from the AirPoise menu. Say “end dictation,” pause for 2.5 seconds, or click **Insert now** to insert what you said. Set your own stop phrase and pause length under **Settings → Dictation**. Leave the phrase blank or set the pause to **Off** to disable that trigger.
 
+To start dictating hands-free, assign **Dictate** in **Actions** or **Custom Gestures** and perform the gesture with the cursor in a text field.
+
 Allow Accessibility so AirPoise can paste into the field you started from. If focus changes or paste is unavailable, use **Copy text** on the dictation card.
 
 Dictation submits after about a minute if you keep speaking. You can start another dictation in the same field.
+
+### Switch AirPods to the Mac
+
+Choose **Use AirPods on Mac** in the AirPoise menu. This plays a short chime to prompt automatic switching and selects the AirPods output when macOS makes one pair available. If macOS asks you to confirm the switch, click **Connect**.
 
 ### General
 
@@ -130,10 +144,6 @@ Launch at login, check Motion and Accessibility status, or invert an axis if a d
 Voice uses on-device recognition for the current system language when available. AirPoise does not save recordings or transcripts. Settings stay in `~/Library/Application Support/AirPoise/`. See [SECURITY.md](SECURITY.md).
 
 ---
-
-## Download
-
-**[AirPoise-1.0.0.dmg](https://github.com/jaskirat1616/AirPoise/releases/latest)** — drag onto Applications.
 
 ## Build from source
 
@@ -170,7 +180,7 @@ Smoothing is a 1€ filter. A watchdog re-subscribes after idle/wake. Ear detect
 | Path | What |
 |---|---|
 | `Sources/AirPoiseCore` | Math, pose, gestures, settings. No AppKit |
-| `Sources/AirPoise` | Menu bar, first-launch window, overlays, Settings |
+| `Sources/AirPoise` | Menu bar, voice capture, overlays, Settings |
 | `Tests/AirPoiseTests` | Unit tests |
 | `scripts/build-app.sh` | Build the `.app` |
 

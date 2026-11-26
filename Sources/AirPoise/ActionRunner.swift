@@ -19,6 +19,8 @@ final class ActionRunner {
     private var dictationClipboard: (items: [NSPasteboardItem], changeCount: Int)?
     var onResult: ((String) -> Void)?
     var onListen: (() -> Void)?
+    var onStartDictation: (() -> String)?
+    var onToggleMotionPause: (() -> Void)?
 
     func run(_ action: BoundAction, completion: ((String) -> Void)? = nil) {
         Task {
@@ -237,6 +239,22 @@ final class ActionRunner {
             onListen()
             return ""
 
+        case .dictate:
+            return onStartDictation?() ?? "Dictation is unavailable."
+
+        case .siri:
+            guard let launcher = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.siri.launcher")
+                    ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Siri") else {
+                return "Siri is unavailable on this Mac."
+            }
+            stopSpeaking()
+            do {
+                _ = try await NSWorkspace.shared.openApplication(at: launcher, configuration: .init())
+                return ""
+            } catch {
+                return "Could not open Siri. \(error.localizedDescription)"
+            }
+
         case .media:
             return runMedia(action.media ?? .playPause, player: action.mediaPlayer ?? .automatic)
 
@@ -301,6 +319,10 @@ final class ActionRunner {
         }
 
         switch verb {
+        case .toggleMotionPause:
+            guard let onToggleMotionPause else { return "Motion controls are unavailable." }
+            onToggleMotionPause()
+            return ""
         case .missionControl:
             return key("⌃↑", kVK_UpArrow, control: true)
         case .appExpose:

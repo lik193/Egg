@@ -192,10 +192,23 @@ struct GestureSettings: View {
 
             Section {
                 Toggle("Gesture shortcuts", isOn: g.enabled)
-                Text("When off, gestures assigned to Start voice still listen for a command.")
+                Text("Start voice, Dictate, and Activate Siri gestures stay available when this is off.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text("Hold your chin up or down briefly for Look up or Look down. For Nod, dip your chin quickly and return to center.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Pause motion shortcut") {
+                ShortcutRecorder(shortcut: model.settings.motionPauseShortcut,
+                                 onRecordingChange: model.recordPauseShortcut) {
+                    model.setPauseShortcut($0)
+                }
+                if model.settings.motionPauseShortcut != nil {
+                    Button("Clear shortcut") { model.setPauseShortcut(nil) }
+                }
+                Text(model.pauseShortcutError ?? "Use this keyboard shortcut from any app to pause or resume motion.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -446,6 +459,16 @@ struct ActionEditor: View {
             case .listen:
                 Section("Voice") {
                     Text("Listens for a saved command. Set up phrases in Voice Commands.")
+                        .foregroundStyle(.secondary)
+                }
+            case .dictate:
+                Section("Dictation") {
+                    Text("Starts dictation in the focused app. Set the stop phrase and pause length in Dictation settings.")
+                        .foregroundStyle(.secondary)
+                }
+            case .siri:
+                Section("Siri") {
+                    Text("Opens Siri on this Mac. Enable Siri in System Settings.")
                         .foregroundStyle(.secondary)
                 }
             case .shortcutApp:

@@ -46,7 +46,7 @@ struct MenuBarView: View {
                           systemImage: model.settings.gesture.enabled ? "move.3d" : "pause.circle")
                 }
                 .buttonStyle(.bordered)
-                .help("When off, gestures assigned to Start voice still listen for a command.")
+                .help("Start voice, Dictate, and Activate Siri gestures stay available when this is off.")
 
                 Spacer()
                 Menu {
@@ -64,6 +64,15 @@ struct MenuBarView: View {
                 .accessibilityLabel("AirPoise menu")
             }
             .controlSize(.small)
+
+            Button {
+                model.useAirPodsOnMac()
+            } label: {
+                Label("Use AirPods on Mac", systemImage: "airpods")
+            }
+            .controlSize(.small)
+            .disabled(model.switchingAirPods || voice.isBusy)
+            .help("Play a short chime to prompt your AirPods to switch to this Mac.")
 
             if !model.lastActionNote.isEmpty {
                 Text(model.lastActionNote)

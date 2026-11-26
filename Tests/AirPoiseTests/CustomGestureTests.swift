@@ -18,7 +18,7 @@ final class CustomGestureTests: XCTestCase {
         XCTAssertNil(gesture.matchScore(for: wrongAxis))
     }
 
-    func testCustomVoiceGestureStaysActiveWhenGesturesAreOff() throws {
+    func testCustomVoiceDictationAndSiriGesturesStayActiveWhenGesturesAreOff() throws {
         let recorded = try example(axis: Vec3(0, 1, 0), duration: 0.72)
         var voice = CustomGesture()
         voice.name = "Circle"
@@ -28,14 +28,20 @@ final class CustomGestureTests: XCTestCase {
         var ordinary = voice
         ordinary.id = UUID()
         ordinary.action = BoundAction(kind: .volume, volume: .up)
+        var dictate = voice
+        dictate.id = UUID()
+        dictate.action = BoundAction(kind: .dictate)
+        var siri = voice
+        siri.id = UUID()
+        siri.action = BoundAction(kind: .siri)
         var settings = AppSettings()
-        settings.customGestures = [voice, ordinary]
-        XCTAssertEqual(settings.activeCustomGestures, [voice, ordinary])
+        settings.customGestures = [voice, ordinary, dictate, siri]
+        XCTAssertEqual(settings.activeCustomGestures, [voice, ordinary, dictate, siri])
 
         settings.gesture.enabled = false
         let data = try JSONEncoder().encode(settings)
         let decoded = try JSONDecoder().decode(AppSettings.self, from: data)
-        XCTAssertEqual(decoded.activeCustomGestures, [voice])
+        XCTAssertEqual(decoded.activeCustomGestures, [voice, dictate, siri])
         XCTAssertEqual(decoded.customGestures, settings.customGestures)
     }
 

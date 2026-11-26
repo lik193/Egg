@@ -16,6 +16,8 @@ public enum ActionKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case system
     case pasteText
     case listen
+    case dictate
+    case siri
 
     public var id: String { rawValue }
 
@@ -36,7 +38,13 @@ public enum ActionKind: String, Codable, CaseIterable, Identifiable, Sendable {
         case .system: return "System"
         case .pasteText: return "Paste text"
         case .listen: return "Start voice"
+        case .dictate: return "Dictate"
+        case .siri: return "Activate Siri"
         }
+    }
+
+    public var worksWithGesturesOff: Bool {
+        self == .listen || self == .dictate || self == .siri
     }
 }
 
@@ -70,6 +78,7 @@ public enum SystemVerb: String, Codable, CaseIterable, Sendable {
     case launchpad, spotlight, screenshot, screenshotSelection
     case lockScreen, sleepDisplay, emptyTrash
     case switchSpaceLeft, switchSpaceRight
+    case toggleMotionPause
 }
 
 public struct Keystroke: Codable, Equatable, Sendable {
@@ -200,10 +209,11 @@ public struct BoundAction: Codable, Equatable, Identifiable, Sendable {
             switch system {
             case .switchSpaceLeft: return "Space left"
             case .switchSpaceRight: return "Space right"
+            case .toggleMotionPause: return "Toggle motion pause"
             default: return system?.rawValue ?? "System"
             }
         case .pasteText: return text ?? "Paste"
-        case .listen: return kind.title
+        case .listen, .dictate, .siri: return kind.title
         }
     }
 
@@ -267,6 +277,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var invertLateral = false
     public var launchAtLogin = false
     public var globalPause = false
+    public var motionPauseShortcut: Keystroke?
     public var bindings: [GestureBinding] = AppSettings.defaultBindings()
     private var savedVoiceBindings: [VoiceBinding]?
     public var voiceBindings: [VoiceBinding] {
@@ -292,14 +303,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case gesture, invertPitch, invertYaw, invertRoll, invertFlexion, invertLateral
         case launchAtLogin, globalPause, bindings, savedVoiceBindings = "voiceBindings", yawDriftCorrection
         case savedCustomGestures = "customGestures"
-        case uprightReference, savedDictation = "dictation"
+        case uprightReference, savedDictation = "dictation", motionPauseShortcut
     }
 
     public var activeGestureBindings: [GestureBinding] {
         guard !globalPause else { return [] }
         return bindings.filter {
             $0.enabled && $0.action.enabled && $0.action.kind != .none
-                && (gesture.enabled || $0.action.kind == .listen)
+                && (gesture.enabled || $0.action.kind.worksWithGesturesOff)
         }
     }
 
@@ -311,7 +322,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         guard !globalPause else { return [] }
         return customGestures.filter {
             $0.examples.count >= 3 && $0.action.enabled && $0.action.kind != .none
-                && (gesture.enabled || $0.action.kind == .listen)
+                && (gesture.enabled || $0.action.kind.worksWithGesturesOff)
         }
     }
 

@@ -56,6 +56,7 @@ struct SettingsIcon: View {
 
 struct ShortcutRecorder: View {
     let shortcut: Keystroke?
+    var onRecordingChange: ((Bool) -> Void)? = nil
     let onCapture: (Keystroke) -> Void
     @State private var listening = false
     @State private var modifiers = ""
@@ -70,7 +71,7 @@ struct ShortcutRecorder: View {
                 .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
             Button(listening ? "Cancel" : "Record") {
                 modifiers = ""
-                listening.toggle()
+                setListening(!listening)
             }
             Button("Set keys…") { editing = true }
                 .disabled(listening)
@@ -80,11 +81,11 @@ struct ShortcutRecorder: View {
             KeyMonitor(
                 active: listening,
                 onCapture: { keystroke in
-                    listening = false
+                    setListening(false)
                     onCapture(keystroke)
                 },
                 onModifiers: { modifiers = $0 },
-                onCancel: { listening = false }
+                onCancel: { setListening(false) }
             )
         )
         .sheet(isPresented: $editing) {
@@ -93,7 +94,13 @@ struct ShortcutRecorder: View {
                 editing = false
             }
         }
-        .onDisappear { listening = false }
+        .onDisappear { setListening(false) }
+    }
+
+    private func setListening(_ active: Bool) {
+        guard listening != active else { return }
+        listening = active
+        onRecordingChange?(active)
     }
 }
 

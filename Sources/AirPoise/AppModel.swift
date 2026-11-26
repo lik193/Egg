@@ -25,6 +25,8 @@ final class AppModel: ObservableObject {
     @Published var live: HeadPose?
     @Published var lastActionNote: String = ""
     @Published var paused = false
+    @Published private(set) var pauseShortcutError: String?
+    @Published private(set) var switchingAirPods = false
     @Published var accessibilityTrusted = false
     @Published var settingsPage: SettingsPage = .general
     @Published private(set) var calibrationMessage = ""
@@ -40,6 +42,8 @@ final class AppModel: ObservableObject {
     private var calibrationTimeout: Task<Void, Never>?
     private var settingsWindow: NSWindow?
     private let overlays = OverlayController()
+    private let pauseHotKey = MotionPauseHotKey()
+    private let airPodsAudio = AirPodsAudioSwitch()
     private var exampleCapture = GestureExampleCapture()
     private var customGestures: [CustomGesture] = []
     private var trainingExamples: [GestureExample] = []
@@ -102,6 +106,16 @@ final class AppModel: ObservableObject {
             }
         }
         runner.onListen = { [weak self] in self?.startVoice() }
+        runner.onStartDictation = { [weak self] in
+            guard let self else { return "Dictation is unavailable." }
+            guard !self.voice.isBusy else { return "Finish the current voice session first." }
+            let target = ActionRunner.captureDictationTarget(NSWorkspace.shared.frontmostApplication)
+            self.startDictation(target: target)
+            return ""
+        }
+        runner.onToggleMotionPause = { [weak self] in self?.togglePause() }
+        pauseHotKey.onRelease = { [weak self] in self?.togglePause() }
+        pauseShortcutError = pauseHotKey.configure(settings.motionPauseShortcut)
         voice.onAction = { [weak self] action, completion in
             guard let self else {
                 completion("AirPoise could not run the action.")
@@ -117,6 +131,7 @@ final class AppModel: ObservableObject {
     }
 
     func stop() {
+        pauseHotKey.stop()
         voice.close()
         cancelUprightCalibration()
         stopGestureCheck()
@@ -198,6 +213,30 @@ final class AppModel: ObservableObject {
 
     func togglePause() {
         settings.globalPause.toggle()
+        lastActionNote = settings.globalPause ? "Motion paused" : "Motion resumed"
+    }
+
+    func setPauseShortcut(_ shortcut: Keystroke?) {
+        pauseShortcutError = pauseHotKey.configure(shortcut)
+        if pauseShortcutError == nil { settings.motionPauseShortcut = shortcut }
+    }
+
+    func recordPauseShortcut(_ recording: Bool) {
+        if recording {
+            pauseHotKey.clear()
+        } else {
+            _ = pauseHotKey.configure(settings.motionPauseShortcut)
+        }
+    }
+
+    func useAirPodsOnMac() {
+        guard !switchingAirPods, !voice.isBusy else { return }
+        switchingAirPods = true
+        lastActionNote = "Checking AirPods audio…"
+        Task {
+            lastActionNote = await airPodsAudio.useAirPodsOnMac()
+            switchingAirPods = false
+        }
     }
 
     func toggleGestures() {
@@ -441,7 +480,7 @@ final class AppModel: ObservableObject {
     }
 
     private func performGesture(_ title: String, action: BoundAction) {
-        if action.kind != .listen { overlays.flashGesture(title) }
+        if action.kind != .listen && action.kind != .dictate { overlays.flashGesture(title) }
         lastActionNote = "\(title) → \(action.summary)"
         runner.run(action)
     }
