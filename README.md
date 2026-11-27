@@ -87,12 +87,15 @@ For play/pause and track changes, **Media** can target Apple Music, Spotify, or 
 
 - **Gesture shortcuts** — toggle regular gesture shortcuts
 - **Pause motion shortcut** — record a global key combination that pauses or resumes motion from any app
+- **Toggle gestures shortcut** — record a separate key combination for the Gestures switch
 - **Sensitivity** — easier or harder to trigger
 - **Cooldown** — wait between triggers so you don’t double-fire
 - **Hold duration** — how long to hold a tilt
 - A list of moves with a short how-to for each
 
 For a **nod**, dip your chin and quickly return to center. For **look up** or **look down**, briefly hold the direction. For a **shake**, turn across center once. A left or right glance returns directly to center.
+
+The menu-bar icon shows motion on the upper dot and the Gestures switch on the lower dot. Green means on, an outline means off, and amber means motion is waiting for AirPods data or permission.
 
 ### Custom gestures
 
@@ -107,6 +110,8 @@ Use **Speak** as an action to read a line aloud with macOS text to speech.
 ### Dictation
 
 Place the cursor in a text field and choose **Dictate** from the AirPoise menu. Say “end dictation,” pause for 2.5 seconds, or click **Insert now** to insert what you said. Set your own stop phrase and pause length under **Settings → Dictation**. Leave the phrase blank or set the pause to **Off** to disable that trigger.
+
+Pauses shorter than the selected time keep what you’ve said and let you continue speaking.
 
 To start dictating hands-free, assign **Dictate** in **Actions** or **Custom Gestures** and perform the gesture with the cursor in a text field.
 

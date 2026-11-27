@@ -7,13 +7,19 @@ import AirPoiseCore
 private final class SpeechAudioInput: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var audibleAt: ContinuousClock.Instant?
+
+    var lastAudibleAt: ContinuousClock.Instant? { lock.withLock { audibleAt } }
 
     func use(_ request: SFSpeechAudioBufferRecognitionRequest?) {
         lock.withLock { self.request = request }
     }
 
-    func append(_ buffer: AVAudioPCMBuffer) {
-        lock.withLock { request?.append(buffer) }
+    func append(_ buffer: AVAudioPCMBuffer, isAudible: Bool) {
+        lock.withLock {
+            if isAudible { audibleAt = .now }
+            request?.append(buffer)
+        }
     }
 }
 
@@ -39,7 +45,7 @@ final class VoiceCapture: ObservableObject {
     private var mode: Mode?
     private var target: ActionRunner.DictationTarget?
     private var stopPhraseDetected = false
-    private var finalizedDictation = ""
+    private var dictationTranscript = DictationTranscript()
     private var retriedEmptyFinal = false
     private var engine: AVAudioEngine?
     private var audioInput: SpeechAudioInput?
@@ -48,6 +54,7 @@ final class VoiceCapture: ObservableObject {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognition: SFSpeechRecognitionTask?
     private var recognitionID = UUID()
+    private var recognitionStartedAt = ContinuousClock.now
     private var lastActivity: ContinuousClock.Instant?
     private var timeout: Task<Void, Never>?
     private var finalization: Task<Void, Never>?
@@ -117,7 +124,7 @@ final class VoiceCapture: ObservableObject {
         target = nil
         mode = nil
         stopPhraseDetected = false
-        finalizedDictation = ""
+        dictationTranscript = DictationTranscript()
         retriedEmptyFinal = false
         phase = .idle
         transcript = ""
@@ -167,16 +174,13 @@ final class VoiceCapture: ObservableObject {
 
         let audioInput = SpeechAudioInput()
         input.installTap(onBus: 0, bufferSize: 2048, format: nil) { @Sendable [weak self] buffer, _ in
-            audioInput.append(buffer)
             let level = Self.measureLevel(buffer)
-            let time = ContinuousClock.now
+            // Record activity before queuing UI work so a buffer that arrives
+            // near the pause deadline can keep the session open.
+            audioInput.append(buffer, isAudible: level >= 0.18)
             Task { @MainActor in
                 guard let self, self.session == id, self.phase == .listening else { return }
                 self.level = level
-                // Keep listening through speech even when transcription updates lag behind.
-                if level >= 0.18, self.lastActivity.map({ time > $0 }) ?? true {
-                    self.lastActivity = time
-                }
             }
         }
         self.engine = engine
@@ -188,7 +192,8 @@ final class VoiceCapture: ObservableObject {
             Task { @MainActor in
                 guard let self, self.session == id, self.phase == .listening,
                       self.engine?.isRunning == false else { return }
-                if retryMicrophone, self.transcript.isEmpty, self.lastActivity == nil {
+                if retryMicrophone, self.transcript.isEmpty, self.lastActivity == nil,
+                   self.audioInput?.lastAudibleAt == nil {
                     self.stopRecognition()
                     let nextSession = UUID()
                     self.session = nextSession
@@ -226,15 +231,23 @@ final class VoiceCapture: ObservableObject {
 
         let taskID = UUID()
         recognitionID = taskID
+        recognitionStartedAt = .now
         audioInput?.use(request)
         recognition?.cancel()
         self.request = request
         recognition = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
-            let text = result?.bestTranscription.formattedString
+            let transcription = result?.bestTranscription
+            let text = transcription?.formattedString
+            let timing = transcription.flatMap(Self.transcriptionTiming)
             let final = result?.isFinal == true
             let failed = error != nil
+            let failure = error as NSError?
+            // Speech reports a request with no recognized speech as terminal.
+            // In dictation, a quiet stretch is governed by the user's pause.
+            let noSpeech = failure?.domain == "kAFAssistantErrorDomain" && failure?.code == 1110
             Task { @MainActor in
-                self?.receive(text: text, final: final, failed: failed, session: id, taskID: taskID)
+                self?.receive(text: text, timing: timing, final: final, failed: failed,
+                              noSpeech: noSpeech, session: id, taskID: taskID)
             }
         }
     }
@@ -257,11 +270,16 @@ final class VoiceCapture: ObservableObject {
         timeout = Task {
             var warnedAboutLimit = false
             while !Task.isCancelled, session == id, phase == .listening {
+                let latest = [lastActivity, audioInput?.lastAudibleAt].compactMap { $0 }.max()
                 let now = ContinuousClock.now
                 let elapsed = now - started
+                let silence = latest.map { now - $0 }
+                if !commandMode, let silence, silence >= .milliseconds(500) {
+                    dictationTranscript.markPause()
+                }
                 let inactive: Bool
-                if let pauseLength, let lastActivity {
-                    inactive = now - lastActivity >= pauseLength
+                if let pauseLength, let silence {
+                    inactive = silence >= pauseLength
                 } else {
                     inactive = commandMode && elapsed >= .seconds(8)
                 }
@@ -278,34 +296,40 @@ final class VoiceCapture: ObservableObject {
         }
     }
 
-    private func receive(text: String?, final: Bool, failed: Bool, session id: UUID, taskID: UUID) {
+    private func receive(text: String?, timing: ClosedRange<TimeInterval>?, final: Bool, failed: Bool,
+                         noSpeech: Bool, session id: UUID, taskID: UUID) {
         guard session == id, recognitionID == taskID, request != nil,
               phase == .listening || phase == .finishing else { return }
-        if let text, (final || !text.isEmpty) {
-            let combined = finalizedDictation.isEmpty || text.isEmpty ? text : finalizedDictation + " " + text
-            if case .dictation(let settings) = mode,
-               let content = settings.textBeforeStopPhrase(in: combined) {
-                stopPhraseDetected = true
-                transcript = content
-                if !final && !failed { finish() }
-            } else if !stopPhraseDetected, combined != transcript, commandMode || !text.isEmpty {
-                // A final without the stop phrase may have dropped or revised it.
-                // Once detected, keep the known clean prefix in that case.
-                transcript = combined
-                if phase == .listening && (!final || lastActivity == nil) { lastActivity = .now }
+        if let text {
+            if case .dictation(let settings) = mode {
+                var candidate = dictationTranscript
+                candidate.update(text, timing: timing)
+                let combined = candidate.text
+                if let content = settings.textBeforeStopPhrase(in: combined) {
+                    dictationTranscript = candidate
+                    stopPhraseDetected = true
+                    transcript = content
+                    if !final && !failed { finish() }
+                } else if !stopPhraseDetected {
+                    dictationTranscript = candidate
+                    updateTranscript(combined, final: final)
+                }
+            } else if final || !text.isEmpty {
+                updateTranscript(text, final: final)
             }
         }
-        if final, !failed, phase == .listening, !stopPhraseDetected,
+        if (final && !failed || noSpeech), phase == .listening, !stopPhraseDetected,
            let mode, case .dictation = mode, let recognizer {
-            let empty = text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
-            if empty && retriedEmptyFinal {
+            let instantEmpty = (text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                && ContinuousClock.now - recognitionStartedAt < .milliseconds(400)
+            if instantEmpty && retriedEmptyFinal {
                 showInterruptedDictation()
                 return
             }
-            retriedEmptyFinal = empty
+            retriedEmptyFinal = instantEmpty
             // An OS speech endpoint can finish a request before our configured pause.
             // Keep capturing into a fresh request and preserve the accumulated text.
-            finalizedDictation = transcript
+            dictationTranscript.beginNextRequest()
             startRecognition(using: recognizer, mode: mode, session: id)
             return
         }
@@ -318,6 +342,20 @@ final class VoiceCapture: ObservableObject {
             // without a final result. An interruption while listening cannot run it.
             complete(canRunCommand: final || phase == .finishing)
         }
+    }
+
+    private func updateTranscript(_ text: String, final: Bool) {
+        guard text != transcript else { return }
+        transcript = text
+        if phase == .listening && (!final || lastActivity == nil) { lastActivity = .now }
+    }
+
+    nonisolated private static func transcriptionTiming(_ transcription: SFTranscription) -> ClosedRange<TimeInterval>? {
+        let timed = transcription.segments.filter { $0.duration > 0 && $0.timestamp.isFinite }
+        guard let first = timed.first, let last = timed.last else { return nil }
+        let end = last.timestamp + last.duration
+        guard end.isFinite, end >= first.timestamp else { return nil }
+        return first.timestamp...end
     }
 
     private func showInterruptedDictation() {

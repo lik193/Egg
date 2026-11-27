@@ -26,6 +26,7 @@ final class AppModel: ObservableObject {
     @Published var lastActionNote: String = ""
     @Published var paused = false
     @Published private(set) var pauseShortcutError: String?
+    @Published private(set) var gestureShortcutError: String?
     @Published private(set) var switchingAirPods = false
     @Published var accessibilityTrusted = false
     @Published var settingsPage: SettingsPage = .general
@@ -42,7 +43,8 @@ final class AppModel: ObservableObject {
     private var calibrationTimeout: Task<Void, Never>?
     private var settingsWindow: NSWindow?
     private let overlays = OverlayController()
-    private let pauseHotKey = MotionPauseHotKey()
+    private let pauseHotKey = GlobalHotKey(signature: 0x41504F49) // APOI
+    private let gestureHotKey = GlobalHotKey(signature: 0x41504753) // APGS
     private let airPodsAudio = AirPodsAudioSwitch()
     private var exampleCapture = GestureExampleCapture()
     private var customGestures: [CustomGesture] = []
@@ -116,6 +118,8 @@ final class AppModel: ObservableObject {
         runner.onToggleMotionPause = { [weak self] in self?.togglePause() }
         pauseHotKey.onRelease = { [weak self] in self?.togglePause() }
         pauseShortcutError = pauseHotKey.configure(settings.motionPauseShortcut)
+        gestureHotKey.onRelease = { [weak self] in self?.toggleGestures() }
+        gestureShortcutError = gestureHotKey.configure(settings.gestureToggleShortcut)
         voice.onAction = { [weak self] action, completion in
             guard let self else {
                 completion("AirPoise could not run the action.")
@@ -132,6 +136,7 @@ final class AppModel: ObservableObject {
 
     func stop() {
         pauseHotKey.stop()
+        gestureHotKey.stop()
         voice.close()
         cancelUprightCalibration()
         stopGestureCheck()
@@ -221,11 +226,18 @@ final class AppModel: ObservableObject {
         if pauseShortcutError == nil { settings.motionPauseShortcut = shortcut }
     }
 
-    func recordPauseShortcut(_ recording: Bool) {
+    func setGestureShortcut(_ shortcut: Keystroke?) {
+        gestureShortcutError = gestureHotKey.configure(shortcut)
+        if gestureShortcutError == nil { settings.gestureToggleShortcut = shortcut }
+    }
+
+    func recordGlobalShortcut(_ recording: Bool) {
         if recording {
             pauseHotKey.clear()
+            gestureHotKey.clear()
         } else {
             _ = pauseHotKey.configure(settings.motionPauseShortcut)
+            _ = gestureHotKey.configure(settings.gestureToggleShortcut)
         }
     }
 
@@ -241,6 +253,7 @@ final class AppModel: ObservableObject {
 
     func toggleGestures() {
         settings.gesture.enabled.toggle()
+        lastActionNote = settings.gesture.enabled ? "Gestures on" : "Gestures off"
     }
 
     func startVoice() {

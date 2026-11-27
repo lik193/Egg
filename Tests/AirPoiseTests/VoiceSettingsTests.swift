@@ -35,6 +35,7 @@ final class VoiceSettingsTests: XCTestCase {
         settings.dictation.stopPhrase = "insert that"
         settings.dictation.pauseLength = 6.5
         settings.motionPauseShortcut = Keystroke(keyCode: 35, option: true, command: true, display: "⌥⌘P")
+        settings.gestureToggleShortcut = Keystroke(keyCode: 5, option: true, command: true, display: "⌥⌘G")
         XCTAssertEqual(try decoder.decode(AppSettings.self, from: encoder.encode(settings)), settings)
     }
 

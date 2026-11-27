@@ -1,18 +1,21 @@
 import Carbon.HIToolbox
 import AirPoiseCore
 
-private let pauseHotKeySignature: OSType = 0x41504F49 // APOI
-
 /// Registers one app-specific shortcut without monitoring other keystrokes.
 @MainActor
-final class MotionPauseHotKey {
+final class GlobalHotKey {
     var onRelease: (() -> Void)?
 
+    private let signature: OSType
     private var handler: EventHandlerRef?
     private var registration: EventHotKeyRef?
     private var registrationID: UInt32 = 0
     private var keyCode: UInt16?
     private var modifiers: UInt32 = 0
+
+    init(signature: OSType) {
+        self.signature = signature
+    }
 
     func configure(_ shortcut: Keystroke?) -> String? {
         guard let shortcut else {
@@ -37,10 +40,10 @@ final class MotionPauseHotKey {
                 let read = GetEventParameter(event, EventParamName(kEventParamDirectObject),
                                              EventParamType(typeEventHotKeyID), nil,
                                              MemoryLayout<EventHotKeyID>.size, nil, &hotKey)
-                guard read == noErr, hotKey.signature == pauseHotKeySignature else {
+                let owner = Unmanaged<GlobalHotKey>.fromOpaque(context).takeUnretainedValue()
+                guard read == noErr, hotKey.signature == owner.signature else {
                     return OSStatus(eventNotHandledErr)
                 }
-                let owner = Unmanaged<MotionPauseHotKey>.fromOpaque(context).takeUnretainedValue()
                 let id = hotKey.id
                 Task { @MainActor [weak owner] in
                     guard let owner, owner.registration != nil, owner.registrationID == id else { return }
@@ -48,13 +51,13 @@ final class MotionPauseHotKey {
                 }
                 return noErr
             }, 1, &eventType, Unmanaged.passUnretained(self).toOpaque(), &handler)
-            guard status == noErr else { return "Could not install the motion pause shortcut." }
+            guard status == noErr else { return "Could not install the global shortcut." }
         }
 
         let id = registrationID &+ 1
         var next: EventHotKeyRef?
         let status = RegisterEventHotKey(UInt32(shortcut.keyCode), flags,
-                                         EventHotKeyID(signature: pauseHotKeySignature, id: id),
+                                         EventHotKeyID(signature: signature, id: id),
                                          GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &next)
         guard status == noErr, let next else {
             return "That shortcut is unavailable. Choose a different combination."

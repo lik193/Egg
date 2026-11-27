@@ -278,6 +278,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var launchAtLogin = false
     public var globalPause = false
     public var motionPauseShortcut: Keystroke?
+    public var gestureToggleShortcut: Keystroke?
     public var bindings: [GestureBinding] = AppSettings.defaultBindings()
     private var savedVoiceBindings: [VoiceBinding]?
     public var voiceBindings: [VoiceBinding] {
@@ -303,7 +304,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case gesture, invertPitch, invertYaw, invertRoll, invertFlexion, invertLateral
         case launchAtLogin, globalPause, bindings, savedVoiceBindings = "voiceBindings", yawDriftCorrection
         case savedCustomGestures = "customGestures"
-        case uprightReference, savedDictation = "dictation", motionPauseShortcut
+        case uprightReference, savedDictation = "dictation", motionPauseShortcut, gestureToggleShortcut
     }
 
     public var activeGestureBindings: [GestureBinding] {

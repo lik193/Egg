@@ -202,13 +202,26 @@ struct GestureSettings: View {
 
             Section("Pause motion shortcut") {
                 ShortcutRecorder(shortcut: model.settings.motionPauseShortcut,
-                                 onRecordingChange: model.recordPauseShortcut) {
+                                 onRecordingChange: model.recordGlobalShortcut) {
                     model.setPauseShortcut($0)
                 }
                 if model.settings.motionPauseShortcut != nil {
                     Button("Clear shortcut") { model.setPauseShortcut(nil) }
                 }
                 Text(model.pauseShortcutError ?? "Use this keyboard shortcut from any app to pause or resume motion.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Toggle gestures shortcut") {
+                ShortcutRecorder(shortcut: model.settings.gestureToggleShortcut,
+                                 onRecordingChange: model.recordGlobalShortcut) {
+                    model.setGestureShortcut($0)
+                }
+                if model.settings.gestureToggleShortcut != nil {
+                    Button("Clear shortcut") { model.setGestureShortcut(nil) }
+                }
+                Text(model.gestureShortcutError ?? "Use this keyboard shortcut from any app to turn regular gesture shortcuts on or off.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
